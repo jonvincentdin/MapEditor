@@ -18,7 +18,8 @@ public class TileMapEditor extends JFrame {
     // ---------------------------
 
     private enum Tool { PENCIL, ERASER, BUCKET, SELECT, PREFAB_STAMP, EYEDROP }
-    private enum LayerType { BACKGROUND, DECORATION, BUILDING }
+    // Added INTERACTIVE layer type
+    private enum LayerType { BACKGROUND, DECORATION, BUILDING, INTERACTIVE }
 
     private Tool currentTool = Tool.PENCIL;
     private int rows, cols;
@@ -125,6 +126,8 @@ public class TileMapEditor extends JFrame {
                 layers.add(new Layer("Background", LayerType.BACKGROUND, rows, cols));
                 layers.add(new Layer("Decoration", LayerType.DECORATION, rows, cols));
                 layers.add(new Layer("Building", LayerType.BUILDING, rows, cols));
+                // Defaulting a new Interactive Layer for new projects
+                layers.add(new Layer("Interactive", LayerType.INTERACTIVE, rows, cols));
                 return true;
             }
         }
@@ -143,6 +146,7 @@ public class TileMapEditor extends JFrame {
             case BACKGROUND: folderName = "background_tiles"; break;
             case DECORATION: folderName = "decoration_tiles"; break;
             case BUILDING: folderName = "building_tiles"; break;
+            case INTERACTIVE: folderName = "interactive_tiles"; break; // Added mapping
         }
 
         File folder = new File(assetRoot, folderName);
@@ -433,7 +437,6 @@ public class TileMapEditor extends JFrame {
         im.put(KeyStroke.getKeyStroke(KeyEvent.VK_I, 0), "eyedropT");
         am.put("eyedropT", new AbstractAction() { public void actionPerformed(ActionEvent e) { currentTool = Tool.EYEDROP; isPasting = false; mapCanvas.repaint(); } });
 
-        // --- ADDED BUCKET SHORTCUT ---
         im.put(KeyStroke.getKeyStroke(KeyEvent.VK_G, 0), "bucketT");
         am.put("bucketT", new AbstractAction() { public void actionPerformed(ActionEvent e) { currentTool = Tool.BUCKET; isPasting = false; mapCanvas.repaint(); } });
 
@@ -690,7 +693,6 @@ public class TileMapEditor extends JFrame {
                                 g.drawImage(activeLayer.tiles.get(t).getImage(), (mouseC + c) * ts, (mouseR + r) * ts, ts, ts, null);
                         }
                 }
-                // --- ADDED TILE GHOST PREVIEW FOR PENCIL AND BUCKET ---
                 else if ((currentTool == Tool.PENCIL || currentTool == Tool.BUCKET) && selectedTileIndex != -1) {
                     if (selectedTileIndex >= 0 && selectedTileIndex < activeLayer.tiles.size()) {
                         g.drawImage(activeLayer.tiles.get(selectedTileIndex).getImage(), mouseC * ts, mouseR * ts, ts, ts, null);
