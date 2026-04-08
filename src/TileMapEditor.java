@@ -54,15 +54,18 @@ public class TileMapEditor extends JFrame {
     private Stack<int[][][]> undoStack = new Stack<>();
     private Stack<int[][][]> redoStack = new Stack<>();
 
-    private static DefaultComboBoxModel<String> teleporterLinks = new DefaultComboBoxModel<>(new String[]{"MARKET", "WORLD", "<Add New...>"});
+    // Master lists to keep the options synchronized across independent models
+    private static java.util.List<String> masterTeleporterLinks = new ArrayList<>(Arrays.asList("MARKET", "WORLD", "<Add New...>"));
+    private static java.util.List<String> masterTeleporterNames = new ArrayList<>(Arrays.asList("ENTRANCE", "EXIT", "<Add New...>"));
 
     private static class TileData {
         String name;
         String role;
         int x, y;
         ArrayList<String> dialogues = new ArrayList<>();
-        String worldLink = "";
         String specificLink = "";
+        String linkName = "";
+        String direction = "DOWN"; // Default direction
         ArrayList<String> items = new ArrayList<>();
 
         TileData(String name, String role, int x, int y, String dialoguesRaw) {
@@ -269,7 +272,7 @@ public class TileMapEditor extends JFrame {
         if (tileValue >= 11 && tileValue <= 15) return 3;
         if (tileValue >= 16 && tileValue <= 20) return 4;
         if (tileValue >= 21 && tileValue <= 25) return 5;
-        if (tileValue >= 26 && tileValue <= 29) return tileValue;
+        if (tileValue >= 26 && tileValue <= 30) return tileValue;
         return tileValue;
     }
 
@@ -296,37 +299,49 @@ public class TileMapEditor extends JFrame {
         GridBagConstraints tgbc = new GridBagConstraints();
         tgbc.fill = GridBagConstraints.HORIZONTAL; tgbc.insets = new Insets(5, 5, 5, 5);
 
-        JComboBox<String> worldLinkCombo = new JComboBox<>(teleporterLinks);
-        JComboBox<String> linkCombo = new JComboBox<>(teleporterLinks);
+        DefaultComboBoxModel<String> linkWorldModel = new DefaultComboBoxModel<>(masterTeleporterLinks.toArray(new String[0]));
+        DefaultComboBoxModel<String> linkNameModel = new DefaultComboBoxModel<>(masterTeleporterNames.toArray(new String[0]));
+        String[] directions = {"UP", "DOWN", "LEFT", "RIGHT"};
+        JComboBox<String> dirCombo = new JComboBox<>(directions);
+
+        JComboBox<String> linkWorldCombo = new JComboBox<>(linkWorldModel);
+        JComboBox<String> linkNameCombo = new JComboBox<>(linkNameModel);
 
         if (existing != null && "Teleporter".equals(existing.role)) {
-            worldLinkCombo.setSelectedItem(existing.worldLink);
-            linkCombo.setSelectedItem(existing.specificLink);
+            linkWorldCombo.setSelectedItem(existing.specificLink);
+            linkNameCombo.setSelectedItem(existing.linkName);
+            dirCombo.setSelectedItem(existing.direction);
         }
 
-        ActionListener linkSyncAction = e -> {
-            JComboBox<?> source = (JComboBox<?>) e.getSource();
-            Object selected = source.getSelectedItem();
+        ActionListener decoupledAction = e -> {
+            JComboBox<String> source = (JComboBox<String>) e.getSource();
+            String selected = (String) source.getSelectedItem();
             if ("<Add New...>".equals(selected)) {
-                String newVal = JOptionPane.showInputDialog("Enter new World Link name:");
+                String newVal = JOptionPane.showInputDialog("Enter new name:");
                 if (newVal != null && !newVal.trim().isEmpty()) {
                     String formatted = newVal.toUpperCase();
-                    teleporterLinks.insertElementAt(formatted, teleporterLinks.getSize() - 1);
-                    worldLinkCombo.setSelectedItem(formatted);
-                    linkCombo.setSelectedItem(formatted);
+                    if (source == linkNameCombo) {
+                        masterTeleporterNames.add(masterTeleporterNames.size() - 1, formatted);
+                        linkNameModel.insertElementAt(formatted, linkNameModel.getSize() - 1);
+                        source.setSelectedItem(formatted);
+                    } else {
+                        masterTeleporterLinks.add(masterTeleporterLinks.size() - 1, formatted);
+                        linkWorldModel.insertElementAt(formatted, linkWorldModel.getSize() - 1);
+                        source.setSelectedItem(formatted);
+                    }
                 } else { source.setSelectedIndex(0); }
-            } else if (source == worldLinkCombo) {
-                linkCombo.setSelectedItem(selected);
             }
         };
 
-        worldLinkCombo.addActionListener(linkSyncAction);
-        linkCombo.addActionListener(linkSyncAction);
+        linkWorldCombo.addActionListener(decoupledAction);
+        linkNameCombo.addActionListener(decoupledAction);
 
-        tgbc.gridx = 0; tgbc.gridy = 0; telePanel.add(new JLabel("WorldLink:"), tgbc);
-        tgbc.gridx = 1; telePanel.add(worldLinkCombo, tgbc);
-        tgbc.gridx = 0; tgbc.gridy = 1; telePanel.add(new JLabel("Link:"), tgbc);
-        tgbc.gridx = 1; telePanel.add(linkCombo, tgbc);
+        tgbc.gridx = 0; tgbc.gridy = 0; telePanel.add(new JLabel("Link:"), tgbc);
+        tgbc.gridx = 1; telePanel.add(linkWorldCombo, tgbc);
+        tgbc.gridx = 2; telePanel.add(new JLabel("Link Name:"), tgbc);
+        tgbc.gridx = 3; telePanel.add(linkNameCombo, tgbc);
+        tgbc.gridx = 0; tgbc.gridy = 1; telePanel.add(new JLabel("Direction:"), tgbc);
+        tgbc.gridx = 1; telePanel.add(dirCombo, tgbc);
 
         JPanel backpackPanel = new JPanel(new BorderLayout());
         DefaultListModel<String> itemModel = new DefaultListModel<>();
@@ -376,8 +391,9 @@ public class TileMapEditor extends JFrame {
         saveBtn.addActionListener(e -> {
             TileData td = new TileData(nField.getText(), (String)rCombo.getSelectedItem(), x, y, dArea.getText());
             if ("Teleporter".equals(td.role)) {
-                td.worldLink = (String) worldLinkCombo.getSelectedItem();
-                td.specificLink = (String) linkCombo.getSelectedItem();
+                td.specificLink = (String) linkWorldCombo.getSelectedItem();
+                td.linkName = (String) linkNameCombo.getSelectedItem();
+                td.direction = (String) dirCombo.getSelectedItem();
             }
             if ("Backpack".equals(td.role)) for (int i = 0; i < itemModel.size(); i++) td.items.add(itemModel.get(i));
             currentLayer.interactiveMetadata.put(x + "," + y, td);
@@ -385,46 +401,6 @@ public class TileMapEditor extends JFrame {
         });
 
         dialog.pack(); dialog.setLocationRelativeTo(this); dialog.setVisible(true);
-    }
-
-    private String browseTeleporterFromWorld(File folder) {
-        File configFile = new File(folder, "project_config.txt");
-        if (!configFile.exists()) {
-            JOptionPane.showMessageDialog(this, "Not a valid project folder.");
-            return null;
-        }
-
-        ArrayList<String> teleNames = new ArrayList<>();
-        try (BufferedReader br = new BufferedReader(new FileReader(configFile))) {
-            String header = br.readLine();
-            String line;
-            while ((line = br.readLine()) != null) {
-                String layerName = line.split(":")[0];
-                File layerFile = new File(folder, layerName + ".txt");
-                if (layerFile.exists()) {
-                    BufferedReader lr = new BufferedReader(new FileReader(layerFile));
-                    String lLine;
-                    boolean inMetadata = false;
-                    while ((lLine = lr.readLine()) != null) {
-                        if (lLine.equals("[METADATA]")) { inMetadata = true; continue; }
-                        if (inMetadata) {
-                            String[] p = lLine.split("\\|");
-                            if (p.length >= 2 && "Teleporter".equals(p[1])) teleNames.add(p[0]);
-                        }
-                    }
-                    lr.close();
-                }
-            }
-        } catch (Exception e) { e.printStackTrace(); }
-
-        if (teleNames.isEmpty()) {
-            JOptionPane.showMessageDialog(this, "No teleporters found in selected world.");
-            return null;
-        }
-
-        String selection = (String) JOptionPane.showInputDialog(this, "Select a Teleporter to link to:",
-                "Remote Teleporters", JOptionPane.QUESTION_MESSAGE, null, teleNames.toArray(), teleNames.get(0));
-        return selection;
     }
 
     private void updateFileTabs() {
@@ -449,7 +425,7 @@ public class TileMapEditor extends JFrame {
                 interactiveSb.append(td.name).append("|").append(td.role).append("|").append(folderId).append("|").append(td.x).append("|").append(td.y).append("|");
 
                 if ("Teleporter".equals(td.role)) {
-                    interactiveSb.append(td.worldLink).append("~").append(td.specificLink);
+                    interactiveSb.append(td.specificLink).append("~").append(td.linkName).append("~").append(td.direction);
                 } else if ("Backpack".equals(td.role)) {
                     interactiveSb.append(String.join(";", td.items));
                 } else if ("Exit".equals(td.role)) {
@@ -730,7 +706,7 @@ public class TileMapEditor extends JFrame {
 
                         String mainExtra = "";
                         if ("Teleporter".equals(td.role)) {
-                            mainExtra = td.worldLink + "~" + td.specificLink;
+                            mainExtra = td.specificLink + "~" + td.linkName + "~" + td.direction;
                         } else if ("Backpack".equals(td.role)) {
                             mainExtra = String.join(";", td.items);
                         } else if ("Exit".equals(td.role)) {
@@ -767,12 +743,15 @@ public class TileMapEditor extends JFrame {
                                 TileData td = new TileData(p[0],p[1],Integer.parseInt(p[3]),Integer.parseInt(p[4]),"");
                                 if ("Teleporter".equals(td.role)) {
                                     String[] links = p[5].split("~");
-                                    td.worldLink = links[0];
-                                    if (links.length > 1) td.specificLink = links[1];
+                                    if (links.length >= 2) {
+                                        td.specificLink = links[0];
+                                        td.linkName = links[1];
+                                    }
+                                    if (links.length >= 3) {
+                                        td.direction = links[2];
+                                    }
                                 } else if ("Backpack".equals(td.role)) {
                                     if (!p[5].isEmpty()) td.items.addAll(Arrays.asList(p[5].split(";")));
-                                } else if ("Exit".equals(td.role)) {
-                                    // Exit logic handled
                                 }
                                 if (p.length >= 7) td.dialogues.addAll(Arrays.asList(p[6].split(";")));
                                 nl.interactiveMetadata.put(p[3]+","+p[4], td);
