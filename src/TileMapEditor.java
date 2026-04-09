@@ -287,13 +287,16 @@ public class TileMapEditor extends JFrame {
         JButton saveBtn = new JButton("💾 Save");
         JButton saveAsBtn = new JButton("Save As...");
         JButton loadBtn = new JButton("📂 Load");
+        JButton screenshotBtn = new JButton("📸 Screenshot");
 
         saveBtn.setToolTipText("Save to current project folder (Ctrl+S)");
         saveAsBtn.setToolTipText("Save to a new folder");
         loadBtn.setToolTipText("Load an existing project folder");
+        screenshotBtn.setToolTipText("Capture full map as an image");
 
         saveBtn.addActionListener(e -> saveMap());
         saveAsBtn.addActionListener(e -> saveMapAs());
+        screenshotBtn.addActionListener(e -> captureCanvasScreenshot());
         loadBtn.addActionListener(e -> {
             if (loadMapFromFolder()) {
                 // Full UI refresh after load
@@ -326,6 +329,7 @@ public class TileMapEditor extends JFrame {
         zoomResetBtn.addActionListener(e -> { zoomFactor = 1.0; mapCanvas.updatePreferredSize(); mapCanvas.revalidate(); mapCanvas.repaint(); });
 
         toolBar.add(saveBtn); toolBar.add(saveAsBtn); toolBar.add(loadBtn);
+        toolBar.add(screenshotBtn);
         toolBar.add(new JSeparator(SwingConstants.VERTICAL));
         toolBar.add(gridCheck);
         toolBar.add(new JSeparator(SwingConstants.VERTICAL));
@@ -395,6 +399,61 @@ public class TileMapEditor extends JFrame {
             statusBar.setText(" Saved to: " + folder.getAbsolutePath());
         } catch (Exception e) {
             JOptionPane.showMessageDialog(this, "Error saving: " + e.getMessage(), "Save Error", JOptionPane.ERROR_MESSAGE);
+        }
+    }
+
+    // ---- Screenshot Logic ----
+    private void captureCanvasScreenshot() {
+        int ts = (int)(BASE_TILE_SIZE * zoomFactor);
+        int width = cols * ts;
+        int height = rows * ts;
+
+        BufferedImage image = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB);
+        Graphics2D g = image.createGraphics();
+
+        // 1. Draw background
+        g.setColor(new Color(25, 25, 25));
+        g.fillRect(0, 0, width, height);
+
+        // 2. Draw all layers
+        for (Layer l : layers) {
+            if (!l.visible) continue;
+            for (int r = 0; r < rows; r++) {
+                for (int c = 0; c < cols; c++) {
+                    int t = l.data[r][c] - 1;
+                    if (t >= 0 && t < l.tiles.size()) {
+                        g.drawImage(l.tiles.get(t).getImage(), c * ts, r * ts, ts, ts, null);
+                    }
+                }
+            }
+        }
+
+        // 3. Draw Spawn Point
+        g.setColor(Color.RED);
+        g.drawOval(spawnPoint.x * ts, spawnPoint.y * ts, ts, ts);
+        g.fillOval(spawnPoint.x * ts + ts / 4, spawnPoint.y * ts + ts / 4, ts / 2, ts / 2);
+
+        // 4. Draw Grid (only if enabled in UI)
+        if (showGrid) {
+            g.setColor(new Color(255, 255, 255, 20));
+            for (int i = 0; i <= cols; i++) g.drawLine(i * ts, 0, i * ts, rows * ts);
+            for (int i = 0; i <= rows; i++) g.drawLine(0, i * ts, cols * ts, i * ts);
+        }
+
+        g.dispose();
+
+        JFileChooser fc = new JFileChooser();
+        fc.setDialogTitle("Save Screenshot As...");
+        if (currentProjectFolder != null) fc.setCurrentDirectory(currentProjectFolder);
+        fc.setSelectedFile(new File("map_screenshot.png"));
+
+        if (fc.showSaveDialog(this) == JFileChooser.APPROVE_OPTION) {
+            try {
+                ImageIO.write(image, "PNG", fc.getSelectedFile());
+                JOptionPane.showMessageDialog(this, "Screenshot saved successfully!");
+            } catch (IOException ex) {
+                JOptionPane.showMessageDialog(this, "Failed to save screenshot: " + ex.getMessage(), "Error", JOptionPane.ERROR_MESSAGE);
+            }
         }
     }
 
