@@ -1,4 +1,5 @@
 import javax.swing.*;
+import javax.swing.border.*;
 import java.awt.*;
 import java.awt.event.*;
 import java.util.*;
@@ -22,6 +23,9 @@ public class TileMapEditor extends JFrame {
     private int rows, cols;
     private Point spawnPoint = new Point(0, 0);
     private File assetRoot;
+
+    // --- Save/Load state ---
+    private File currentProjectFolder = null; // tracks the last saved/loaded folder
 
     private ArrayList<Layer> layers = new ArrayList<>();
     private int activeLayerIndex = 0;
@@ -54,28 +58,32 @@ public class TileMapEditor extends JFrame {
     private Stack<int[][][]> undoStack = new Stack<>();
     private Stack<int[][][]> redoStack = new Stack<>();
 
-    // Master lists to keep the options synchronized across independent models
+    // Tile palette filter
+    private JTextField tileSearchField;
+    private int paletteColumns = 3; // adjustable columns
+
+    // Canvas pan via middle mouse / space+drag
+    private Point panStartPoint = null;
+    private Point panStartScroll = null;
+    private boolean spaceHeld = false;
+
+    // Status bar
+    private JLabel statusBar;
+
     private static java.util.List<String> masterTeleporterLinks = new ArrayList<>(Arrays.asList("MARKET", "WORLD", "<Add New...>"));
     private static java.util.List<String> masterTeleporterNames = new ArrayList<>(Arrays.asList("ENTRANCE", "EXIT", "<Add New...>"));
 
     private static class TileData {
-        String name;
-        String role;
+        String name, role;
         int x, y;
         ArrayList<String> dialogues = new ArrayList<>();
-        String specificLink = "";
-        String linkName = "";
-        String direction = "DOWN"; // Default direction
+        String specificLink = "", linkName = "", direction = "DOWN";
         ArrayList<String> items = new ArrayList<>();
 
         TileData(String name, String role, int x, int y, String dialoguesRaw) {
-            this.name = name;
-            this.role = role;
-            this.x = x;
-            this.y = y;
-            if (dialoguesRaw != null && !dialoguesRaw.isEmpty()) {
+            this.name = name; this.role = role; this.x = x; this.y = y;
+            if (dialoguesRaw != null && !dialoguesRaw.isEmpty())
                 this.dialogues = new ArrayList<>(Arrays.asList(dialoguesRaw.split("\\n")));
-            }
         }
     }
 
@@ -88,30 +96,18 @@ public class TileMapEditor extends JFrame {
         Map<String, TileData> interactiveMetadata = new LinkedHashMap<>();
 
         Layer(String name, LayerType type, int r, int c) {
-            this.name = name;
-            this.type = type;
-            this.data = new int[r][c];
-            this.visible = true;
+            this.name = name; this.type = type;
+            this.data = new int[r][c]; this.visible = true;
             this.tiles = new ArrayList<>();
         }
 
-        @Override
-        public String toString() { return name + " [" + type + "]" + (visible ? "" : " (Hidden)"); }
+        @Override public String toString() { return name + " [" + type + "]" + (visible ? "" : " (Hidden)"); }
     }
 
     private static class Prefab {
-        String name;
-        int[][] data;
-        LayerType type;
-
-        Prefab(String name, int[][] data, LayerType type) {
-            this.name = name;
-            this.data = data;
-            this.type = type;
-        }
-
-        @Override
-        public String toString() { return name; }
+        String name; int[][] data; LayerType type;
+        Prefab(String name, int[][] data, LayerType type) { this.name = name; this.data = data; this.type = type; }
+        @Override public String toString() { return name; }
     }
 
     public TileMapEditor() {
@@ -121,7 +117,6 @@ public class TileMapEditor extends JFrame {
             System.exit(0);
         }
         if (!showSetupDialog()) System.exit(0);
-
         initializeUI();
         setupKeyBindings();
         loadAllAssets();
@@ -134,7 +129,6 @@ public class TileMapEditor extends JFrame {
         String[] options = {"Create New Map", "Load Existing Map"};
         int choice = JOptionPane.showOptionDialog(null, "How would you like to start?",
                 "Startup Options", JOptionPane.DEFAULT_OPTION, JOptionPane.QUESTION_MESSAGE, null, options, options[0]);
-
         if (choice == 1) return loadMapFromFolder();
         if (choice == 0) {
             JTextField rowField = new JTextField("20", 5), colField = new JTextField("20", 5);
@@ -142,10 +136,8 @@ public class TileMapEditor extends JFrame {
             panel.add(new JLabel("Rows:")); panel.add(rowField);
             panel.add(new JLabel("Cols:")); panel.add(colField);
             if (JOptionPane.showConfirmDialog(null, panel, "Dimensions", JOptionPane.OK_CANCEL_OPTION) == JOptionPane.OK_OPTION) {
-                try {
-                    rows = Integer.parseInt(rowField.getText());
-                    cols = Integer.parseInt(colField.getText());
-                } catch (Exception e) { rows = 20; cols = 20; }
+                try { rows = Integer.parseInt(rowField.getText()); cols = Integer.parseInt(colField.getText()); }
+                catch (Exception e) { rows = 20; cols = 20; }
                 layers.add(new Layer("Background", LayerType.BACKGROUND, rows, cols));
                 layers.add(new Layer("Decoration", LayerType.DECORATION, rows, cols));
                 layers.add(new Layer("Building", LayerType.BUILDING, rows, cols));
@@ -158,47 +150,77 @@ public class TileMapEditor extends JFrame {
 
     private void initializeUI() {
         setTitle("Tile Map Editor");
-        setSize(1450, 900);
+        setSize(1500, 950);
         setDefaultCloseOperation(EXIT_ON_CLOSE);
 
-        tilePalette = new JPanel(new GridLayout(0, 2, 5, 5));
-        JScrollPane paletteScroll = new JScrollPane(tilePalette);
-        paletteScroll.setBorder(BorderFactory.createTitledBorder("Tiles"));
+        // ---- Tile Palette with search ----
+        JPanel paletteContainer = new JPanel(new BorderLayout(0, 4));
+        paletteContainer.setBorder(BorderFactory.createTitledBorder("Tiles"));
 
+        JPanel searchRow = new JPanel(new BorderLayout(4, 0));
+        tileSearchField = new JTextField();
+        tileSearchField.setToolTipText("Filter tiles by index...");
+        tileSearchField.getDocument().addDocumentListener(new javax.swing.event.DocumentListener() {
+            public void insertUpdate(javax.swing.event.DocumentEvent e) { refreshPaletteUI(); }
+            public void removeUpdate(javax.swing.event.DocumentEvent e) { refreshPaletteUI(); }
+            public void changedUpdate(javax.swing.event.DocumentEvent e) { refreshPaletteUI(); }
+        });
+        JLabel searchIcon = new JLabel("🔍");
+        searchRow.add(searchIcon, BorderLayout.WEST);
+        searchRow.add(tileSearchField, BorderLayout.CENTER);
+
+        // Column count spinner
+        SpinnerNumberModel colModel = new SpinnerNumberModel(3, 1, 8, 1);
+        JSpinner colSpinner = new JSpinner(colModel);
+        colSpinner.setPreferredSize(new Dimension(55, 24));
+        colSpinner.setToolTipText("Palette columns");
+        colSpinner.addChangeListener(e -> { paletteColumns = (int) colSpinner.getValue(); refreshPaletteUI(); });
+        JPanel colRow = new JPanel(new BorderLayout(4, 0));
+        colRow.add(new JLabel("Cols:"), BorderLayout.WEST);
+        colRow.add(colSpinner, BorderLayout.CENTER);
+        JPanel searchControls = new JPanel(new GridLayout(2, 1, 0, 2));
+        searchControls.add(searchRow);
+        searchControls.add(colRow);
+
+        tilePalette = new JPanel();
+        JScrollPane paletteScroll = new JScrollPane(tilePalette);
+        paletteScroll.setHorizontalScrollBarPolicy(JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
+
+        paletteContainer.add(searchControls, BorderLayout.NORTH);
+        paletteContainer.add(paletteScroll, BorderLayout.CENTER);
+
+        // ---- Prefabs ----
         prefabUI = new JList<>(filteredPrefabModel);
         prefabUI.setCellRenderer(new PrefabRenderer());
         prefabUI.addListSelectionListener(e -> {
             selectedPrefab = prefabUI.getSelectedValue();
             if (selectedPrefab != null) { currentTool = Tool.PREFAB_STAMP; isPasting = false; selectionRect = null; selectedTileIndex = -1; }
         });
-
         currentPrefabTypeLabel = new JLabel("Prefabs (Select a layer)");
         JPanel prefabPanel = new JPanel(new BorderLayout());
         prefabPanel.add(currentPrefabTypeLabel, BorderLayout.NORTH);
         prefabPanel.add(new JScrollPane(prefabUI), BorderLayout.CENTER);
-
         JPanel prefabControls = new JPanel(new GridLayout(1, 2));
-        JButton savePrefBtn = new JButton("Save Select");
-        JButton delPrefBtn = new JButton("Delete");
+        JButton savePrefBtn = new JButton("Save Select"), delPrefBtn = new JButton("Delete");
         savePrefBtn.addActionListener(e -> createPrefabFromSelection());
         delPrefBtn.addActionListener(e -> deleteSelectedPrefab());
         prefabControls.add(savePrefBtn); prefabControls.add(delPrefBtn);
         prefabPanel.add(prefabControls, BorderLayout.SOUTH);
 
-        JSplitPane leftSplit = new JSplitPane(JSplitPane.VERTICAL_SPLIT, paletteScroll, prefabPanel);
-        leftSplit.setDividerLocation(400);
+        JSplitPane leftSplit = new JSplitPane(JSplitPane.VERTICAL_SPLIT, paletteContainer, prefabPanel);
+        leftSplit.setDividerLocation(450);
 
-        JPanel toolPicker = new JPanel(new GridLayout(3, 2));
-        JButton pencilBtn = new JButton("Pencil (B)"), eraserBtn = new JButton("Eraser (E)"),
-                bucketBtn = new JButton("Bucket (G)"), selectBtn = new JButton("Select (S)"),
-                eyedropBtn = new JButton("Eyedrop (I)"), spawnBtn = new JButton("Set Spawn");
-        pencilBtn.addActionListener(e -> { currentTool = Tool.PENCIL; isPasting = false; });
-        eraserBtn.addActionListener(e -> { currentTool = Tool.ERASER; isPasting = false; });
-        bucketBtn.addActionListener(e -> { currentTool = Tool.BUCKET; isPasting = false; });
-        selectBtn.addActionListener(e -> { currentTool = Tool.SELECT; selectionRect = null; isPasting = false; });
-        eyedropBtn.addActionListener(e -> { currentTool = Tool.EYEDROP; isPasting = false; });
-        spawnBtn.addActionListener(e -> { currentTool = Tool.SPAWN_SETTER; isPasting = false; });
-
+        // ---- Tool Picker ----
+        JPanel toolPicker = new JPanel(new GridLayout(3, 2, 2, 2));
+        JButton pencilBtn = new JButton("✏ Pencil (B)"), eraserBtn = new JButton("⌫ Eraser (E)"),
+                bucketBtn = new JButton("🪣 Bucket (G)"), selectBtn = new JButton("⬚ Select (S)"),
+                eyedropBtn = new JButton("💧 Eyedrop (I)"), spawnBtn = new JButton("★ Set Spawn");
+        pencilBtn.addActionListener(e -> { currentTool = Tool.PENCIL; isPasting = false; updateStatus(); });
+        eraserBtn.addActionListener(e -> { currentTool = Tool.ERASER; isPasting = false; updateStatus(); });
+        bucketBtn.addActionListener(e -> { currentTool = Tool.BUCKET; isPasting = false; updateStatus(); });
+        selectBtn.addActionListener(e -> { currentTool = Tool.SELECT; selectionRect = null; isPasting = false; updateStatus(); });
+        eyedropBtn.addActionListener(e -> { currentTool = Tool.EYEDROP; isPasting = false; updateStatus(); });
+        spawnBtn.addActionListener(e -> { currentTool = Tool.SPAWN_SETTER; isPasting = false; updateStatus(); });
         toolPicker.add(pencilBtn); toolPicker.add(eraserBtn); toolPicker.add(bucketBtn);
         toolPicker.add(selectBtn); toolPicker.add(eyedropBtn); toolPicker.add(spawnBtn);
 
@@ -206,6 +228,7 @@ public class TileMapEditor extends JFrame {
         leftContainer.add(toolPicker, BorderLayout.NORTH);
         leftContainer.add(leftSplit, BorderLayout.CENTER);
 
+        // ---- Right panel: Layers + File tabs ----
         JTabbedPane mainTabs = new JTabbedPane();
         JPanel layerPanel = new JPanel(new BorderLayout());
         layerListModel = new DefaultListModel<>();
@@ -213,12 +236,12 @@ public class TileMapEditor extends JFrame {
         layerListUI = new JList<>(layerListModel);
         layerListUI.setSelectedIndex(0);
         layerListUI.addListSelectionListener(e -> {
-            activeLayerIndex = layerListUI.getSelectedIndex();
-            if (activeLayerIndex != -1) { refreshPaletteUI(); updateFileTabs(); filterPrefabsByLayer(); }
+            int idx = layerListUI.getSelectedIndex();
+            if (idx != -1) { activeLayerIndex = idx; refreshPaletteUI(); updateFileTabs(); filterPrefabsByLayer(); }
         });
-        JPanel layerActionButtons = new JPanel(new GridLayout(2, 3));
-        JButton addLayer = new JButton("+"), delLayer = new JButton("-"), renLayer = new JButton("Ren"),
-                moveUp = new JButton("Up"), moveDown = new JButton("Dn"), toggleVis = new JButton("Vis");
+        JPanel layerActionButtons = new JPanel(new GridLayout(2, 3, 2, 2));
+        JButton addLayer = new JButton("+"), delLayer = new JButton("−"), renLayer = new JButton("Ren"),
+                moveUp = new JButton("↑"), moveDown = new JButton("↓"), toggleVis = new JButton("👁");
         addLayer.addActionListener(e -> addNewLayer()); delLayer.addActionListener(e -> deleteLayer());
         renLayer.addActionListener(e -> renameLayer()); moveUp.addActionListener(e -> moveLayer(-1));
         moveDown.addActionListener(e -> moveLayer(1));
@@ -240,30 +263,232 @@ public class TileMapEditor extends JFrame {
         mainTabs.addTab("File", fileTabs);
         mainTabs.addTab("Shortcuts", createShortcutTab());
 
+        // ---- Canvas ----
         mapCanvas = new MapCanvas();
         JPanel centeringPanel = new JPanel(new GridBagLayout());
-        centeringPanel.setBackground(Color.DARK_GRAY);
+        centeringPanel.setBackground(new Color(30, 30, 30));
         centeringPanel.add(mapCanvas);
         canvasScroll = new JScrollPane(centeringPanel);
         canvasScroll.getVerticalScrollBar().setUnitIncrement(SCROLL_SPEED);
         canvasScroll.getHorizontalScrollBar().setUnitIncrement(SCROLL_SPEED);
 
         JSplitPane mainSplit = new JSplitPane(JSplitPane.HORIZONTAL_SPLIT, leftContainer, canvasScroll);
-        mainSplit.setDividerLocation(250);
+        mainSplit.setDividerLocation(260);
         JSplitPane finalSplit = new JSplitPane(JSplitPane.HORIZONTAL_SPLIT, mainSplit, mainTabs);
-        finalSplit.setDividerLocation(1050);
+        finalSplit.setDividerLocation(1100);
         add(finalSplit, BorderLayout.CENTER);
 
-        JPanel toolBar = new JPanel();
-        JCheckBox gridCheck = new JCheckBox("Show Grid", true);
+        // ---- Top toolbar ----
+        JPanel toolBar = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 4));
+        JCheckBox gridCheck = new JCheckBox("Grid", true);
         gridCheck.addActionListener(e -> { showGrid = gridCheck.isSelected(); mapCanvas.repaint(); });
-        JButton saveBtn = new JButton("Save Project"), loadBtn = new JButton("Load Project");
-        saveBtn.addActionListener(e -> saveMapToFolder()); loadBtn.addActionListener(e -> loadMapFromFolder());
-        toolBar.add(gridCheck); toolBar.add(saveBtn); toolBar.add(loadBtn);
-        add(toolBar, BorderLayout.SOUTH);
 
+        // Save / Save As / Load
+        JButton saveBtn = new JButton("💾 Save");
+        JButton saveAsBtn = new JButton("Save As...");
+        JButton loadBtn = new JButton("📂 Load");
+
+        saveBtn.setToolTipText("Save to current project folder (Ctrl+S)");
+        saveAsBtn.setToolTipText("Save to a new folder");
+        loadBtn.setToolTipText("Load an existing project folder");
+
+        saveBtn.addActionListener(e -> saveMap());
+        saveAsBtn.addActionListener(e -> saveMapAs());
+        loadBtn.addActionListener(e -> {
+            if (loadMapFromFolder()) {
+                // Full UI refresh after load
+                layerListModel.clear();
+                for (Layer l : layers) layerListModel.addElement(l);
+                if (!layers.isEmpty()) {
+                    activeLayerIndex = 0;
+                    layerListUI.setSelectedIndex(0);
+                }
+                undoStack.clear(); redoStack.clear();
+                loadAllAssets();
+                loadExistingPrefabs();
+                refreshPaletteUI();
+                filterPrefabsByLayer();
+                updateFileTabs();
+                mapCanvas.updatePreferredSize();
+                mapCanvas.revalidate();
+                mapCanvas.repaint();
+                updateTitle();
+                updateStatus();
+            }
+        });
+
+        // Zoom controls
+        JButton zoomInBtn = new JButton("+");
+        JButton zoomOutBtn = new JButton("−");
+        JButton zoomResetBtn = new JButton("100%");
+        zoomInBtn.addActionListener(e -> adjustZoom(ZOOM_SENSITIVITY));
+        zoomOutBtn.addActionListener(e -> adjustZoom(1.0 / ZOOM_SENSITIVITY));
+        zoomResetBtn.addActionListener(e -> { zoomFactor = 1.0; mapCanvas.updatePreferredSize(); mapCanvas.revalidate(); mapCanvas.repaint(); });
+
+        toolBar.add(saveBtn); toolBar.add(saveAsBtn); toolBar.add(loadBtn);
+        toolBar.add(new JSeparator(SwingConstants.VERTICAL));
+        toolBar.add(gridCheck);
+        toolBar.add(new JSeparator(SwingConstants.VERTICAL));
+        toolBar.add(new JLabel("Zoom:"));
+        toolBar.add(zoomOutBtn); toolBar.add(zoomResetBtn); toolBar.add(zoomInBtn);
+        add(toolBar, BorderLayout.NORTH);
+
+        // ---- Status bar ----
+        statusBar = new JLabel(" Ready  |  Tile: none  |  Tool: PENCIL  |  Zoom: 100%  |  Middle-mouse or Space+drag to pan");
+        statusBar.setBorder(new EmptyBorder(2, 8, 2, 8));
+        statusBar.setFont(new Font("Monospaced", Font.PLAIN, 11));
+        add(statusBar, BorderLayout.SOUTH);
+
+        updateTitle();
         setLocationRelativeTo(null);
         setVisible(true);
+    }
+
+    // ---- Save logic ----
+
+    /** Save to the current project folder; prompts for location if none set. */
+    private void saveMap() {
+        if (currentProjectFolder == null) {
+            saveMapAs();
+        } else {
+            doSave(currentProjectFolder);
+        }
+    }
+
+    /** Always prompts for a folder then saves. */
+    private void saveMapAs() {
+        JFileChooser fc = new JFileChooser();
+        fc.setFileSelectionMode(JFileChooser.DIRECTORIES_ONLY);
+        fc.setDialogTitle("Save Project To Folder...");
+        if (currentProjectFolder != null) fc.setCurrentDirectory(currentProjectFolder.getParentFile());
+        if (fc.showSaveDialog(this) == JFileChooser.APPROVE_OPTION) {
+            currentProjectFolder = fc.getSelectedFile();
+            doSave(currentProjectFolder);
+        }
+    }
+
+    /** Core save implementation — writes all files to the given folder. */
+    private void doSave(File folder) {
+        if (!folder.exists()) folder.mkdirs();
+        try {
+            PrintWriter m = new PrintWriter(new FileWriter(new File(folder, "project_config.txt")));
+            m.println(layers.size() + "," + rows + "," + cols + "," + spawnPoint.x + "," + spawnPoint.y);
+            for (Layer l : layers) {
+                m.println(l.name + ":" + l.type);
+                PrintWriter o = new PrintWriter(new FileWriter(new File(folder, l.name + ".txt")));
+                for (int r = 0; r < rows; r++) {
+                    for (int c = 0; c < cols; c++) o.print(l.data[r][c] + (c == cols - 1 ? "" : ","));
+                    o.println();
+                }
+                o.println("[METADATA]");
+                for (TileData td : l.interactiveMetadata.values()) {
+                    int folderId = getFolderId(l.data[td.y][td.x]);
+                    String mainExtra = "";
+                    if ("Teleporter".equals(td.role)) mainExtra = td.specificLink + "~" + td.linkName + "~" + td.direction;
+                    else if ("Backpack".equals(td.role)) mainExtra = String.join(";", td.items);
+                    o.println(td.name + "|" + td.role + "|" + folderId + "|" + td.x + "|" + td.y + "|" + mainExtra + "|" + String.join(";", td.dialogues));
+                }
+                o.close();
+            }
+            m.close();
+            updateTitle();
+            statusBar.setText(" Saved to: " + folder.getAbsolutePath());
+        } catch (Exception e) {
+            JOptionPane.showMessageDialog(this, "Error saving: " + e.getMessage(), "Save Error", JOptionPane.ERROR_MESSAGE);
+        }
+    }
+
+    // ---- Load logic (fixed) ----
+    private boolean loadMapFromFolder() {
+        JFileChooser fc = new JFileChooser();
+        fc.setFileSelectionMode(JFileChooser.DIRECTORIES_ONLY);
+        fc.setDialogTitle("Open Project Folder...");
+        if (currentProjectFolder != null) fc.setCurrentDirectory(currentProjectFolder.getParentFile());
+        if (fc.showOpenDialog(this) != JFileChooser.APPROVE_OPTION) return false;
+
+        File folder = fc.getSelectedFile();
+        File configFile = new File(folder, "project_config.txt");
+        if (!configFile.exists()) {
+            JOptionPane.showMessageDialog(this, "No project_config.txt found in that folder.", "Load Error", JOptionPane.ERROR_MESSAGE);
+            return false;
+        }
+
+        try (BufferedReader br = new BufferedReader(new FileReader(configFile))) {
+            String[] h = br.readLine().split(",");
+            int L = Integer.parseInt(h[0]);
+            rows = Integer.parseInt(h[1]);
+            cols = Integer.parseInt(h[2]);
+            if (h.length >= 5) spawnPoint.setLocation(Integer.parseInt(h[3]), Integer.parseInt(h[4]));
+
+            layers.clear();
+            for (int i = 0; i < L; i++) {
+                String line = br.readLine();
+                if (line == null) continue;
+                String[] info = line.split(":", 2);
+                Layer nl = new Layer(info[0], LayerType.valueOf(info[1].trim()), rows, cols);
+
+                File df = new File(folder, nl.name + ".txt");
+                if (df.exists()) {
+                    try (BufferedReader dr = new BufferedReader(new FileReader(df))) {
+                        for (int r = 0; r < rows; r++) {
+                            String dataLine = dr.readLine();
+                            if (dataLine == null) break;
+                            String[] v = dataLine.split(",");
+                            for (int c = 0; c < cols && c < v.length; c++)
+                                nl.data[r][c] = Integer.parseInt(v[c].trim());
+                        }
+                        String dline;
+                        while ((dline = dr.readLine()) != null) {
+                            if (dline.equals("[METADATA]")) continue;
+                            if (dline.trim().isEmpty()) continue;
+                            String[] p = dline.split("\\|", -1);
+                            if (p.length >= 6) {
+                                TileData td = new TileData(p[0], p[1], Integer.parseInt(p[3].trim()), Integer.parseInt(p[4].trim()), "");
+                                if ("Teleporter".equals(td.role)) {
+                                    String[] links = p[5].split("~", -1);
+                                    if (links.length >= 1) td.specificLink = links[0];
+                                    if (links.length >= 2) td.linkName = links[1];
+                                    if (links.length >= 3) td.direction = links[2];
+                                } else if ("Backpack".equals(td.role)) {
+                                    if (!p[5].isEmpty()) td.items.addAll(Arrays.asList(p[5].split(";")));
+                                }
+                                if (p.length >= 7 && !p[6].isEmpty())
+                                    td.dialogues.addAll(Arrays.asList(p[6].split(";")));
+                                nl.interactiveMetadata.put(p[3].trim() + "," + p[4].trim(), td);
+                            }
+                        }
+                    }
+                }
+                layers.add(nl);
+            }
+
+            currentProjectFolder = folder;
+            return true;
+
+        } catch (Exception e) {
+            JOptionPane.showMessageDialog(this, "Error loading project:\n" + e.getMessage(), "Load Error", JOptionPane.ERROR_MESSAGE);
+            e.printStackTrace();
+            return false;
+        }
+    }
+
+    private void updateTitle() {
+        String name = currentProjectFolder != null ? " — " + currentProjectFolder.getName() : " — Unsaved Project";
+        setTitle("Tile Map Editor" + name);
+    }
+
+    private void updateStatus() {
+        String tile = selectedTileIndex >= 0 ? "Tile #" + (selectedTileIndex + 1) : "none";
+        String zoom = String.format("%.0f%%", zoomFactor * 100);
+        statusBar.setText(String.format(" Tool: %-14s | Selected: %-10s | Zoom: %-6s | Middle-mouse or Space+drag to pan", currentTool, tile, zoom));
+    }
+
+    private void adjustZoom(double factor) {
+        zoomFactor = Math.max(0.1, Math.min(4.0, zoomFactor * factor));
+        mapCanvas.updatePreferredSize();
+        mapCanvas.revalidate();
+        mapCanvas.repaint();
+        updateStatus();
     }
 
     private int getFolderId(int tileValue) {
@@ -272,7 +497,6 @@ public class TileMapEditor extends JFrame {
         if (tileValue >= 11 && tileValue <= 15) return 3;
         if (tileValue >= 16 && tileValue <= 20) return 4;
         if (tileValue >= 21 && tileValue <= 25) return 5;
-        if (tileValue >= 26 && tileValue <= 30) return tileValue;
         return tileValue;
     }
 
@@ -298,21 +522,16 @@ public class TileMapEditor extends JFrame {
         JPanel telePanel = new JPanel(new GridBagLayout());
         GridBagConstraints tgbc = new GridBagConstraints();
         tgbc.fill = GridBagConstraints.HORIZONTAL; tgbc.insets = new Insets(5, 5, 5, 5);
-
         DefaultComboBoxModel<String> linkWorldModel = new DefaultComboBoxModel<>(masterTeleporterLinks.toArray(new String[0]));
         DefaultComboBoxModel<String> linkNameModel = new DefaultComboBoxModel<>(masterTeleporterNames.toArray(new String[0]));
-        String[] directions = {"UP", "DOWN", "LEFT", "RIGHT"};
-        JComboBox<String> dirCombo = new JComboBox<>(directions);
-
         JComboBox<String> linkWorldCombo = new JComboBox<>(linkWorldModel);
         JComboBox<String> linkNameCombo = new JComboBox<>(linkNameModel);
-
+        JComboBox<String> dirCombo = new JComboBox<>(new String[]{"UP", "DOWN", "LEFT", "RIGHT"});
         if (existing != null && "Teleporter".equals(existing.role)) {
             linkWorldCombo.setSelectedItem(existing.specificLink);
             linkNameCombo.setSelectedItem(existing.linkName);
             dirCombo.setSelectedItem(existing.direction);
         }
-
         ActionListener decoupledAction = e -> {
             JComboBox<String> source = (JComboBox<String>) e.getSource();
             String selected = (String) source.getSelectedItem();
@@ -320,39 +539,27 @@ public class TileMapEditor extends JFrame {
                 String newVal = JOptionPane.showInputDialog("Enter new name:");
                 if (newVal != null && !newVal.trim().isEmpty()) {
                     String formatted = newVal.toUpperCase();
-                    if (source == linkNameCombo) {
-                        masterTeleporterNames.add(masterTeleporterNames.size() - 1, formatted);
-                        linkNameModel.insertElementAt(formatted, linkNameModel.getSize() - 1);
-                        source.setSelectedItem(formatted);
-                    } else {
-                        masterTeleporterLinks.add(masterTeleporterLinks.size() - 1, formatted);
-                        linkWorldModel.insertElementAt(formatted, linkWorldModel.getSize() - 1);
-                        source.setSelectedItem(formatted);
-                    }
-                } else { source.setSelectedIndex(0); }
+                    if (source == linkNameCombo) { masterTeleporterNames.add(masterTeleporterNames.size()-1, formatted); linkNameModel.insertElementAt(formatted, linkNameModel.getSize()-1); source.setSelectedItem(formatted); }
+                    else { masterTeleporterLinks.add(masterTeleporterLinks.size()-1, formatted); linkWorldModel.insertElementAt(formatted, linkWorldModel.getSize()-1); source.setSelectedItem(formatted); }
+                } else source.setSelectedIndex(0);
             }
         };
-
         linkWorldCombo.addActionListener(decoupledAction);
         linkNameCombo.addActionListener(decoupledAction);
-
-        tgbc.gridx = 0; tgbc.gridy = 0; telePanel.add(new JLabel("Link:"), tgbc);
-        tgbc.gridx = 1; telePanel.add(linkWorldCombo, tgbc);
-        tgbc.gridx = 2; telePanel.add(new JLabel("Link Name:"), tgbc);
-        tgbc.gridx = 3; telePanel.add(linkNameCombo, tgbc);
-        tgbc.gridx = 0; tgbc.gridy = 1; telePanel.add(new JLabel("Direction:"), tgbc);
-        tgbc.gridx = 1; telePanel.add(dirCombo, tgbc);
+        tgbc.gridx=0; tgbc.gridy=0; telePanel.add(new JLabel("Link:"), tgbc);
+        tgbc.gridx=1; telePanel.add(linkWorldCombo, tgbc);
+        tgbc.gridx=2; telePanel.add(new JLabel("Link Name:"), tgbc);
+        tgbc.gridx=3; telePanel.add(linkNameCombo, tgbc);
+        tgbc.gridx=0; tgbc.gridy=1; telePanel.add(new JLabel("Direction:"), tgbc);
+        tgbc.gridx=1; telePanel.add(dirCombo, tgbc);
 
         JPanel backpackPanel = new JPanel(new BorderLayout());
         DefaultListModel<String> itemModel = new DefaultListModel<>();
         if (existing != null && "Backpack".equals(existing.role)) for (String item : existing.items) itemModel.addElement(item);
         JList<String> itemList = new JList<>(itemModel);
         JButton addItemBtn = new JButton("Add Item"), removeItemBtn = new JButton("Remove");
-        addItemBtn.addActionListener(e -> {
-            String item = JOptionPane.showInputDialog("Enter item name:");
-            if (item != null && !item.isEmpty()) itemModel.addElement(item);
-        });
-        removeItemBtn.addActionListener(e -> { if(itemList.getSelectedIndex() != -1) itemModel.remove(itemList.getSelectedIndex()); });
+        addItemBtn.addActionListener(e -> { String item = JOptionPane.showInputDialog("Enter item name:"); if (item!=null && !item.isEmpty()) itemModel.addElement(item); });
+        removeItemBtn.addActionListener(e -> { if (itemList.getSelectedIndex()!=-1) itemModel.remove(itemList.getSelectedIndex()); });
         JPanel itemBtns = new JPanel(); itemBtns.add(addItemBtn); itemBtns.add(removeItemBtn);
         backpackPanel.add(new JLabel("Items:"), BorderLayout.NORTH);
         backpackPanel.add(new JScrollPane(itemList), BorderLayout.CENTER);
@@ -362,7 +569,6 @@ public class TileMapEditor extends JFrame {
         roleSpecificSwitcher.add(new JPanel(), "NONE");
         roleSpecificSwitcher.add(telePanel, "TELEPORTER");
         roleSpecificSwitcher.add(backpackPanel, "BACKPACK");
-
         rCombo.addActionListener(e -> {
             CardLayout cl = (CardLayout) roleSpecificSwitcher.getLayout();
             String selectedRole = (String) rCombo.getSelectedItem();
@@ -371,35 +577,26 @@ public class TileMapEditor extends JFrame {
             else cl.show(roleSpecificSwitcher, "NONE");
             dialog.pack();
         });
-
         CardLayout cl = (CardLayout) roleSpecificSwitcher.getLayout();
-        String initialRole = (String) rCombo.getSelectedItem();
-        if ("Teleporter".equals(initialRole)) cl.show(roleSpecificSwitcher, "TELEPORTER");
-        else if ("Backpack".equals(initialRole)) cl.show(roleSpecificSwitcher, "BACKPACK");
-        else cl.show(roleSpecificSwitcher, "NONE");
+        String initRole = (String) rCombo.getSelectedItem();
+        if ("Teleporter".equals(initRole)) cl.show(roleSpecificSwitcher, "TELEPORTER");
+        else if ("Backpack".equals(initRole)) cl.show(roleSpecificSwitcher, "BACKPACK");
 
-        gbc.gridx = 0; gbc.gridy = 0; dialog.add(new JLabel("Name:"), gbc);
-        gbc.gridx = 1; dialog.add(nField, gbc);
-        gbc.gridx = 0; gbc.gridy = 1; dialog.add(new JLabel("Role:"), gbc);
-        gbc.gridx = 1; dialog.add(rCombo, gbc);
-        gbc.gridx = 0; gbc.gridy = 2; gbc.gridwidth = 2; dialog.add(dialoguePanel, gbc);
-        gbc.gridy = 3; dialog.add(roleSpecificSwitcher, gbc);
-
+        gbc.gridx=0; gbc.gridy=0; dialog.add(new JLabel("Name:"), gbc);
+        gbc.gridx=1; dialog.add(nField, gbc);
+        gbc.gridx=0; gbc.gridy=1; dialog.add(new JLabel("Role:"), gbc);
+        gbc.gridx=1; dialog.add(rCombo, gbc);
+        gbc.gridx=0; gbc.gridy=2; gbc.gridwidth=2; dialog.add(dialoguePanel, gbc);
+        gbc.gridy=3; dialog.add(roleSpecificSwitcher, gbc);
         JButton saveBtn = new JButton("Save Data");
-        gbc.gridy = 4; dialog.add(saveBtn, gbc);
-
+        gbc.gridy=4; dialog.add(saveBtn, gbc);
         saveBtn.addActionListener(e -> {
             TileData td = new TileData(nField.getText(), (String)rCombo.getSelectedItem(), x, y, dArea.getText());
-            if ("Teleporter".equals(td.role)) {
-                td.specificLink = (String) linkWorldCombo.getSelectedItem();
-                td.linkName = (String) linkNameCombo.getSelectedItem();
-                td.direction = (String) dirCombo.getSelectedItem();
-            }
-            if ("Backpack".equals(td.role)) for (int i = 0; i < itemModel.size(); i++) td.items.add(itemModel.get(i));
-            currentLayer.interactiveMetadata.put(x + "," + y, td);
+            if ("Teleporter".equals(td.role)) { td.specificLink=(String)linkWorldCombo.getSelectedItem(); td.linkName=(String)linkNameCombo.getSelectedItem(); td.direction=(String)dirCombo.getSelectedItem(); }
+            if ("Backpack".equals(td.role)) for (int i=0; i<itemModel.size(); i++) td.items.add(itemModel.get(i));
+            currentLayer.interactiveMetadata.put(x+","+y, td);
             updateFileTabs(); dialog.dispose();
         });
-
         dialog.pack(); dialog.setLocationRelativeTo(this); dialog.setVisible(true);
     }
 
@@ -420,18 +617,10 @@ public class TileMapEditor extends JFrame {
             if (l.interactiveMetadata.isEmpty()) continue;
             interactiveSb.append("// Layer: ").append(l.name).append("\n");
             for (TileData td : l.interactiveMetadata.values()) {
-                int currentTileValue = l.data[td.y][td.x];
-                int folderId = getFolderId(currentTileValue);
+                int folderId = getFolderId(l.data[td.y][td.x]);
                 interactiveSb.append(td.name).append("|").append(td.role).append("|").append(folderId).append("|").append(td.x).append("|").append(td.y).append("|");
-
-                if ("Teleporter".equals(td.role)) {
-                    interactiveSb.append(td.specificLink).append("~").append(td.linkName).append("~").append(td.direction);
-                } else if ("Backpack".equals(td.role)) {
-                    interactiveSb.append(String.join(";", td.items));
-                } else if ("Exit".equals(td.role)) {
-                    interactiveSb.append("");
-                }
-
+                if ("Teleporter".equals(td.role)) interactiveSb.append(td.specificLink).append("~").append(td.linkName).append("~").append(td.direction);
+                else if ("Backpack".equals(td.role)) interactiveSb.append(String.join(";", td.items));
                 interactiveSb.append("|").append(String.join(";", td.dialogues)).append("\n");
             }
             interactiveSb.append("\n");
@@ -439,22 +628,50 @@ public class TileMapEditor extends JFrame {
         interactiveFileArea.setText(interactiveSb.toString());
     }
 
+    // ============================================================
+    //  MAP CANVAS
+    // ============================================================
     private class MapCanvas extends JPanel {
         private Point mousePos = new Point();
         private Point startPoint;
+
         public MapCanvas() {
             updatePreferredSize();
+            setFocusable(true);
+
             MouseAdapter ma = new MouseAdapter() {
+                @Override
                 public void mousePressed(MouseEvent e) {
+                    requestFocusInWindow(); // REQUIRED TO HANDLE INPUT
+
+                    // Middle-mouse pan start
+                    if (SwingUtilities.isMiddleMouseButton(e)) {
+                        panStartPoint = e.getLocationOnScreen();
+                        panStartScroll = new Point(canvasScroll.getHorizontalScrollBar().getValue(),
+                                canvasScroll.getVerticalScrollBar().getValue());
+                        setCursor(Cursor.getPredefinedCursor(Cursor.MOVE_CURSOR));
+                        return;
+                    }
+                    // Space+drag pan start
+                    if (spaceHeld) {
+                        panStartPoint = e.getLocationOnScreen();
+                        panStartScroll = new Point(canvasScroll.getHorizontalScrollBar().getValue(),
+                                canvasScroll.getVerticalScrollBar().getValue());
+                        setCursor(Cursor.getPredefinedCursor(Cursor.MOVE_CURSOR));
+                        return;
+                    }
+
                     int ts = (int)(BASE_TILE_SIZE * zoomFactor);
                     int c = e.getX() / ts, r = e.getY() / ts;
                     if (r < 0 || r >= rows || c < 0 || c >= cols) return;
+
                     if (currentTool == Tool.SPAWN_SETTER) {
-                        spawnPoint.setLocation(c, r);
-                        updateFileTabs(); repaint(); return;
+                        spawnPoint.setLocation(c, r); updateFileTabs(); repaint(); return;
                     }
                     Layer currentLayer = layers.get(activeLayerIndex);
-                    if (currentLayer.type == LayerType.INTERACTIVE && currentLayer.data[r][c] > 0) showInteractivePopup(c, r);
+                    if (currentLayer.type == LayerType.INTERACTIVE && currentLayer.data[r][c] > 0 && SwingUtilities.isLeftMouseButton(e))
+                        showInteractivePopup(c, r);
+
                     if (isPasting) { saveState(); placeClipboard(c, r); isPasting = false; }
                     else if (currentTool == Tool.EYEDROP) handleEyedrop(c, r);
                     else if (currentTool == Tool.SELECT) {
@@ -463,25 +680,62 @@ public class TileMapEditor extends JFrame {
                         } else { selectionRect = null; startPoint = new Point(c, r); }
                     } else if (currentTool == Tool.PREFAB_STAMP && selectedPrefab != null) { saveState(); stampPrefab(c, r); }
                     else handleDraw(e);
+
                     repaint();
                 }
+
+                @Override
                 public void mouseDragged(MouseEvent e) {
+                    // Panning
+                    if (panStartPoint != null) {
+                        Point cur = e.getLocationOnScreen();
+                        int dx = panStartPoint.x - cur.x;
+                        int dy = panStartPoint.y - cur.y;
+                        canvasScroll.getHorizontalScrollBar().setValue(panStartScroll.x + dx);
+                        canvasScroll.getVerticalScrollBar().setValue(panStartScroll.y + dy);
+                        return;
+                    }
+
                     int ts = (int)(BASE_TILE_SIZE * zoomFactor);
                     int c = e.getX() / ts, r = e.getY() / ts;
                     mousePos.setLocation(e.getX(), e.getY());
+
                     if (currentTool == Tool.SELECT && startPoint != null && !isDraggingSelection) {
-                        selectionRect = new Rectangle(Math.min(startPoint.x, c), Math.min(startPoint.y, r), Math.abs(startPoint.x - c) + 1, Math.abs(startPoint.y - r) + 1);
+                        selectionRect = new Rectangle(Math.min(startPoint.x,c), Math.min(startPoint.y,r), Math.abs(startPoint.x-c)+1, Math.abs(startPoint.y-r)+1);
                     } else if (isDraggingSelection) {
                         selectionRect.x = c - dragOffset.x; selectionRect.y = r - dragOffset.y;
-                    } else if (currentTool != Tool.SELECT && currentTool != Tool.PREFAB_STAMP && currentTool != Tool.SPAWN_SETTER) handleDraw(e);
+                    } else if (currentTool != Tool.SELECT && currentTool != Tool.PREFAB_STAMP && currentTool != Tool.SPAWN_SETTER)
+                        handleDraw(e);
+
                     repaint();
                 }
-                public void mouseReleased(MouseEvent e) { if (isDraggingSelection) { finalizeMove(); isDraggingSelection = false; } startPoint = null; updateFileTabs(); repaint(); }
-                public void mouseMoved(MouseEvent e) { mousePos.setLocation(e.getX(), e.getY()); repaint(); }
+
+                @Override
+                public void mouseReleased(MouseEvent e) {
+                    if (panStartPoint != null) {
+                        panStartPoint = null; panStartScroll = null;
+                        setCursor(spaceHeld ? Cursor.getPredefinedCursor(Cursor.HAND_CURSOR) : Cursor.getDefaultCursor());
+                        return;
+                    }
+                    if (isDraggingSelection) { finalizeMove(); isDraggingSelection = false; }
+                    startPoint = null; updateFileTabs(); repaint();
+                }
+
+                @Override
+                public void mouseMoved(MouseEvent e) {
+                    mousePos.setLocation(e.getX(), e.getY());
+                    int ts = (int)(BASE_TILE_SIZE * zoomFactor);
+                    int c = e.getX() / ts, r = e.getY() / ts;
+                    if (r >= 0 && r < rows && c >= 0 && c < cols)
+                        statusBar.setText(String.format(" Tool: %-14s | Tile: %s | Cell: (%d, %d) | Zoom: %.0f%%",
+                                currentTool, selectedTileIndex >= 0 ? "#"+(selectedTileIndex+1) : "none", c, r, zoomFactor * 100));
+                    repaint();
+                }
+
+                @Override
                 public void mouseWheelMoved(MouseWheelEvent e) {
                     if (e.isControlDown()) {
-                        zoomFactor = Math.max(0.1, zoomFactor * (e.getWheelRotation() < 0 ? ZOOM_SENSITIVITY : 1/ZOOM_SENSITIVITY));
-                        updatePreferredSize(); revalidate(); repaint();
+                        adjustZoom(e.getWheelRotation() < 0 ? ZOOM_SENSITIVITY : 1.0 / ZOOM_SENSITIVITY);
                     } else if (e.isShiftDown()) {
                         JScrollBar hBar = canvasScroll.getHorizontalScrollBar();
                         hBar.setValue(hBar.getValue() + (e.getWheelRotation() * SCROLL_SPEED));
@@ -492,68 +746,124 @@ public class TileMapEditor extends JFrame {
                 }
             };
             addMouseListener(ma); addMouseMotionListener(ma); addMouseWheelListener(ma);
+
+            // Space key for pan mode
+            addKeyListener(new KeyAdapter() {
+                @Override public void keyPressed(KeyEvent e) {
+                    if (e.getKeyCode() == KeyEvent.VK_SPACE && !spaceHeld) {
+                        spaceHeld = true;
+                        setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+                    }
+                }
+                @Override public void keyReleased(KeyEvent e) {
+                    if (e.getKeyCode() == KeyEvent.VK_SPACE) {
+                        spaceHeld = false;
+                        panStartPoint = null; panStartScroll = null;
+                        setCursor(Cursor.getDefaultCursor());
+                    }
+                }
+            });
         }
+
         private void handleDraw(MouseEvent e) {
             int ts = (int)(BASE_TILE_SIZE * zoomFactor);
             int c = e.getX() / ts, r = e.getY() / ts;
             if (r >= 0 && r < rows && c >= 0 && c < cols) {
                 int[][] data = layers.get(activeLayerIndex).data;
-                if (currentTool == Tool.PENCIL && selectedTileIndex != -1) { if(data[r][c] != selectedTileIndex+1) { saveState(); data[r][c] = selectedTileIndex + 1; updateFileTabs(); } }
-                else if (currentTool == Tool.ERASER) { if(data[r][c] != 0) { saveState(); data[r][c] = 0; layers.get(activeLayerIndex).interactiveMetadata.remove(c + "," + r); updateFileTabs(); } }
-                else if (currentTool == Tool.BUCKET) { saveState(); floodFill(r, c, data[r][c], selectedTileIndex + 1); updateFileTabs(); }
+                if (currentTool == Tool.PENCIL && selectedTileIndex != -1) {
+                    if (data[r][c] != selectedTileIndex + 1) { saveState(); data[r][c] = selectedTileIndex + 1; updateFileTabs(); }
+                } else if (currentTool == Tool.ERASER) {
+                    if (data[r][c] != 0) { saveState(); data[r][c] = 0; layers.get(activeLayerIndex).interactiveMetadata.remove(c + "," + r); updateFileTabs(); }
+                } else if (currentTool == Tool.BUCKET) {
+                    saveState(); floodFill(r, c, data[r][c], selectedTileIndex + 1); updateFileTabs();
+                }
             }
         }
-        private void handleEyedrop(int c, int r) { int val = layers.get(activeLayerIndex).data[r][c]; if (val > 0) { selectedTileIndex = val - 1; currentTool = Tool.PENCIL; } }
-        public void updatePreferredSize() { setPreferredSize(new Dimension((int)(cols * BASE_TILE_SIZE * zoomFactor), (int)(rows * BASE_TILE_SIZE * zoomFactor))); }
+
+        private void handleEyedrop(int c, int r) {
+            int val = layers.get(activeLayerIndex).data[r][c];
+            if (val > 0) { selectedTileIndex = val - 1; currentTool = Tool.PENCIL; refreshPaletteUI(); updateStatus(); }
+        }
+
+        public void updatePreferredSize() {
+            setPreferredSize(new Dimension((int)(cols * BASE_TILE_SIZE * zoomFactor), (int)(rows * BASE_TILE_SIZE * zoomFactor)));
+        }
+
         @Override
         protected void paintComponent(Graphics g) {
             super.paintComponent(g);
             int ts = (int)(BASE_TILE_SIZE * zoomFactor);
             g.setColor(new Color(25, 25, 25)); g.fillRect(0, 0, getWidth(), getHeight());
+
+            // Draw all visible layers
             for (Layer l : layers) {
                 if (!l.visible) continue;
                 for (int r = 0; r < rows; r++)
                     for (int c = 0; c < cols; c++) {
                         int t = l.data[r][c] - 1;
-                        if (t >= 0 && t < l.tiles.size()) g.drawImage(l.tiles.get(t).getImage(), c * ts, r * ts, ts, ts, null);
+                        if (t >= 0 && t < l.tiles.size())
+                            g.drawImage(l.tiles.get(t).getImage(), c*ts, r*ts, ts, ts, null);
                     }
             }
-            g.setColor(Color.RED); g.drawOval(spawnPoint.x * ts, spawnPoint.y * ts, ts, ts); g.fillOval(spawnPoint.x * ts + ts/4, spawnPoint.y * ts + ts/4, ts/2, ts/2);
+
+            // Spawn point marker
+            g.setColor(Color.RED);
+            g.drawOval(spawnPoint.x*ts, spawnPoint.y*ts, ts, ts);
+            g.fillOval(spawnPoint.x*ts + ts/4, spawnPoint.y*ts + ts/4, ts/2, ts/2);
+
+            // Hover preview
             int mouseC = mousePos.x / ts, mouseR = mousePos.y / ts;
             if (mouseC >= 0 && mouseC < cols && mouseR >= 0 && mouseR < rows) {
-                Graphics2D g2 = (Graphics2D) g.create(); g2.setComposite(AlphaComposite.getInstance(AlphaComposite.SRC_OVER, 0.5f));
+                Graphics2D g2 = (Graphics2D) g.create();
+                g2.setComposite(AlphaComposite.getInstance(AlphaComposite.SRC_OVER, 0.5f));
                 if (isPasting && clipboard != null) {
                     for (int r = 0; r < clipboard.length; r++)
                         for (int c = 0; c < clipboard[0].length; c++) {
                             int t = clipboard[r][c] - 1;
-                            if (t >= 0 && (mouseC + c) < cols && (mouseR + r) < rows)
-                                g2.drawImage(layers.get(activeLayerIndex).tiles.get(t).getImage(), (mouseC + c) * ts, (mouseR + r) * ts, ts, ts, null);
+                            if (t >= 0 && (mouseC+c) < cols && (mouseR+r) < rows && t < layers.get(activeLayerIndex).tiles.size())
+                                g2.drawImage(layers.get(activeLayerIndex).tiles.get(t).getImage(), (mouseC+c)*ts, (mouseR+r)*ts, ts, ts, null);
                         }
                 } else if (currentTool == Tool.PENCIL && selectedTileIndex != -1) {
                     Layer l = layers.get(activeLayerIndex);
-                    if (selectedTileIndex < l.tiles.size()) g2.drawImage(l.tiles.get(selectedTileIndex).getImage(), mouseC * ts, mouseR * ts, ts, ts, null);
+                    if (selectedTileIndex < l.tiles.size())
+                        g2.drawImage(l.tiles.get(selectedTileIndex).getImage(), mouseC*ts, mouseR*ts, ts, ts, null);
                 } else if (currentTool == Tool.PREFAB_STAMP && selectedPrefab != null) {
                     for (int r = 0; r < selectedPrefab.data.length; r++)
                         for (int c = 0; c < selectedPrefab.data[0].length; c++) {
                             int t = selectedPrefab.data[r][c] - 1;
-                            if (t >= 0 && (mouseC + c) < cols && (mouseR + r) < rows)
-                                g2.drawImage(layers.get(activeLayerIndex).tiles.get(t).getImage(), (mouseC + c) * ts, (mouseR + r) * ts, ts, ts, null);
+                            if (t >= 0 && (mouseC+c)<cols && (mouseR+r)<rows && t < layers.get(activeLayerIndex).tiles.size())
+                                g2.drawImage(layers.get(activeLayerIndex).tiles.get(t).getImage(), (mouseC+c)*ts, (mouseR+r)*ts, ts, ts, null);
                         }
-                } else if (currentTool == Tool.SPAWN_SETTER) { g2.setColor(Color.RED); g2.drawOval(mouseC * ts, mouseR * ts, ts, ts); }
+                } else if (currentTool == Tool.SPAWN_SETTER) {
+                    g2.setColor(Color.RED); g2.drawOval(mouseC*ts, mouseR*ts, ts, ts);
+                } else if (currentTool == Tool.ERASER) {
+                    g2.setColor(new Color(255, 80, 80, 120)); g2.fillRect(mouseC*ts, mouseR*ts, ts, ts);
+                }
                 g2.dispose();
+
+                // Cell highlight outline
+                g.setColor(new Color(255, 255, 255, 60));
+                g.drawRect(mouseC*ts, mouseR*ts, ts, ts);
             }
+
+            // Grid
             if (showGrid) {
-                g.setColor(new Color(255, 255, 255, 25));
-                for (int i = 0; i <= cols; i++) g.drawLine(i * ts, 0, i * ts, rows * ts);
-                for (int i = 0; i <= rows; i++) g.drawLine(0, i * ts, cols * ts, i * ts);
+                g.setColor(new Color(255, 255, 255, 20));
+                for (int i = 0; i <= cols; i++) g.drawLine(i*ts, 0, i*ts, rows*ts);
+                for (int i = 0; i <= rows; i++) g.drawLine(0, i*ts, cols*ts, i*ts);
             }
+
+            // Selection rectangle
             if (selectionRect != null) {
-                g.setColor(new Color(0, 200, 255, 40)); g.fillRect(selectionRect.x * ts, selectionRect.y * ts, selectionRect.width * ts, selectionRect.height * ts);
-                g.setColor(Color.CYAN); g.drawRect(selectionRect.x * ts, selectionRect.y * ts, selectionRect.width * ts, selectionRect.height * ts);
+                g.setColor(new Color(0, 200, 255, 40));
+                g.fillRect(selectionRect.x*ts, selectionRect.y*ts, selectionRect.width*ts, selectionRect.height*ts);
+                g.setColor(Color.CYAN);
+                g.drawRect(selectionRect.x*ts, selectionRect.y*ts, selectionRect.width*ts, selectionRect.height*ts);
             }
         }
     }
 
+    // ---- Operations ----
     private void stampPrefab(int sc, int sr) {
         int[][] data = layers.get(activeLayerIndex).data;
         for (int r = 0; r < selectedPrefab.data.length; r++)
@@ -565,8 +875,8 @@ public class TileMapEditor extends JFrame {
         clipboard = new int[selectionRect.height][selectionRect.width];
         for (int r = 0; r < selectionRect.height; r++)
             for (int c = 0; c < selectionRect.width; c++) {
-                clipboard[r][c] = data[selectionRect.y + r][selectionRect.x + c];
-                data[selectionRect.y + r][selectionRect.x + c] = 0;
+                clipboard[r][c] = data[selectionRect.y+r][selectionRect.x+c];
+                data[selectionRect.y+r][selectionRect.x+c] = 0;
             }
     }
     private void finalizeMove() {
@@ -586,7 +896,7 @@ public class TileMapEditor extends JFrame {
         int[][] data = layers.get(activeLayerIndex).data;
         if (t == rep || r < 0 || r >= rows || c < 0 || c >= cols || data[r][c] != t) return;
         data[r][c] = rep;
-        floodFill(r+1, c, t, rep); floodFill(r-1, c, t, rep); floodFill(r, c+1, t, rep); floodFill(r, c-1, t, rep);
+        floodFill(r+1,c,t,rep); floodFill(r-1,c,t,rep); floodFill(r,c+1,t,rep); floodFill(r,c-1,t,rep);
     }
     private void saveState() {
         int[][][] s = new int[layers.size()][rows][cols];
@@ -605,29 +915,91 @@ public class TileMapEditor extends JFrame {
             mapCanvas.repaint(); updateFileTabs();
         }
     }
-    private void redo() { if (!redoStack.isEmpty()) { saveState(); int[][][] n = redoStack.pop(); for (int i = 0; i < layers.size(); i++) layers.get(i).data = n[i]; mapCanvas.repaint(); updateFileTabs(); } }
+    private void redo() {
+        if (!redoStack.isEmpty()) {
+            saveState(); int[][][] n = redoStack.pop();
+            for (int i = 0; i < layers.size(); i++) layers.get(i).data = n[i];
+            mapCanvas.repaint(); updateFileTabs();
+        }
+    }
 
-    private void loadAllAssets() { for (Layer l : layers) loadTilesForLayer(l); }
+    // ---- Assets ----
+    private void loadAllAssets() {
+        for (Layer l : layers) { l.tiles.clear(); loadTilesForLayer(l); }
+    }
     private void loadTilesForLayer(Layer l) {
-        String fn = switch (l.type) { case BACKGROUND->"background_tiles"; case DECORATION->"decoration_tiles"; case BUILDING->"building_tiles"; case INTERACTIVE->"interactive_tiles"; };
+        String fn = switch (l.type) {
+            case BACKGROUND -> "background_tiles";
+            case DECORATION -> "decoration_tiles";
+            case BUILDING -> "building_tiles";
+            case INTERACTIVE -> "interactive_tiles";
+        };
         File f = new File(assetRoot, fn);
         if (f.exists() && f.isDirectory()) {
             File[] imgs = f.listFiles((dir, name) -> name.toLowerCase().matches("\\d+\\.(png|jpg|gif)"));
             if (imgs != null) {
-                Arrays.sort(imgs, (f1,f2)->Integer.compare(Integer.parseInt(f1.getName().split("\\.")[0]), Integer.parseInt(f2.getName().split("\\.")[0])));
-                for (File img : imgs) { try { l.tiles.add(new ImageIcon(ImageIO.read(img).getScaledInstance(40,40,Image.SCALE_SMOOTH))); } catch(Exception e){} }
+                Arrays.sort(imgs, (f1, f2) -> Integer.compare(Integer.parseInt(f1.getName().split("\\.")[0]), Integer.parseInt(f2.getName().split("\\.")[0])));
+                for (File img : imgs) {
+                    try { l.tiles.add(new ImageIcon(ImageIO.read(img).getScaledInstance(40, 40, Image.SCALE_SMOOTH))); }
+                    catch (Exception ignored) {}
+                }
             }
         }
     }
+
+    // ---- Tile Palette (improved with search + larger previews + selected highlight) ----
     private void refreshPaletteUI() {
-        tilePalette.removeAll(); if (activeLayerIndex == -1) return;
+        tilePalette.removeAll();
+        if (activeLayerIndex < 0 || activeLayerIndex >= layers.size()) { tilePalette.revalidate(); tilePalette.repaint(); return; }
         Layer l = layers.get(activeLayerIndex);
-        for (int i=0; i<l.tiles.size(); i++) {
-            int idx = i; JButton b = new JButton(l.tiles.get(i)); b.addActionListener(e->{ selectedTileIndex=idx; currentTool=Tool.PENCIL; }); tilePalette.add(b);
+        String filter = tileSearchField != null ? tileSearchField.getText().trim().toLowerCase() : "";
+
+        tilePalette.setLayout(new GridLayout(0, paletteColumns, 3, 3));
+
+        for (int i = 0; i < l.tiles.size(); i++) {
+            final int idx = i;
+            final String label = "#" + (i + 1);
+            // Filter by index label
+            if (!filter.isEmpty() && !label.contains(filter)) continue;
+
+            // Scale icon up for easier selection
+            Image img = l.tiles.get(i).getImage();
+            ImageIcon bigIcon = new ImageIcon(img.getScaledInstance(52, 52, Image.SCALE_SMOOTH));
+
+            JToggleButton b = new JToggleButton(bigIcon);
+            b.setSelected(selectedTileIndex == idx);
+            b.setToolTipText("Tile " + label);
+            b.setMargin(new Insets(2, 2, 2, 2));
+            b.setPreferredSize(new Dimension(62, 68));
+            b.setFont(new Font("Monospaced", Font.PLAIN, 9));
+            b.setText(label);
+            b.setVerticalTextPosition(SwingConstants.BOTTOM);
+            b.setHorizontalTextPosition(SwingConstants.CENTER);
+
+            // Highlight selected tile
+            if (selectedTileIndex == idx) {
+                b.setBorder(BorderFactory.createLineBorder(new Color(0, 180, 255), 3));
+                b.setBackground(new Color(0, 60, 100));
+            } else {
+                b.setBorder(BorderFactory.createLineBorder(Color.GRAY, 1));
+            }
+
+            b.addActionListener(e -> {
+                selectedTileIndex = idx;
+                currentTool = Tool.PENCIL;
+                isPasting = false;
+                refreshPaletteUI(); // re-render to update highlight
+                updateStatus();
+                mapCanvas.repaint();
+            });
+            tilePalette.add(b);
         }
-        tilePalette.revalidate(); tilePalette.repaint();
+        tilePalette.revalidate();
+        tilePalette.repaint();
     }
+
     private void loadExistingPrefabs() {
+        prefabs.clear();
         File pd = new File(assetRoot, "prefabs");
         if (pd.exists() && pd.isDirectory()) {
             File[] fs = pd.listFiles((dir, name) -> name.toLowerCase().endsWith(".txt"));
@@ -636,9 +1008,9 @@ public class TileMapEditor extends JFrame {
                     String[] head = br.readLine().split(",");
                     LayerType t = LayerType.valueOf(head[0]); int r = Integer.parseInt(head[1]), c = Integer.parseInt(head[2]);
                     int[][] d = new int[r][c];
-                    for (int i=0; i<r; i++) { String[] v = br.readLine().split(","); for (int j=0; j<c; j++) d[i][j]=Integer.parseInt(v[j]); }
-                    prefabs.add(new Prefab(f.getName().replace(".txt",""), d, t));
-                } catch(Exception e){}
+                    for (int i = 0; i < r; i++) { String[] v = br.readLine().split(","); for (int j = 0; j < c; j++) d[i][j] = Integer.parseInt(v[j]); }
+                    prefabs.add(new Prefab(f.getName().replace(".txt", ""), d, t));
+                } catch (Exception ignored) {}
             }
         }
         filterPrefabsByLayer();
@@ -648,7 +1020,8 @@ public class TileMapEditor extends JFrame {
         String name = JOptionPane.showInputDialog("Prefab Name:");
         if (name != null) {
             int[][] d = new int[selectionRect.height][selectionRect.width];
-            for (int r=0; r<selectionRect.height; r++) for (int c=0; c<selectionRect.width; c++) d[r][c] = layers.get(activeLayerIndex).data[selectionRect.y+r][selectionRect.x+c];
+            for (int r = 0; r < selectionRect.height; r++) for (int c = 0; c < selectionRect.width; c++)
+                d[r][c] = layers.get(activeLayerIndex).data[selectionRect.y+r][selectionRect.x+c];
             Prefab p = new Prefab(name, d, layers.get(activeLayerIndex).type);
             prefabs.add(p); savePrefabToFile(p); filterPrefabsByLayer();
         }
@@ -657,124 +1030,82 @@ public class TileMapEditor extends JFrame {
         File pd = new File(assetRoot, "prefabs"); if (!pd.exists()) pd.mkdirs();
         try (PrintWriter out = new PrintWriter(new FileWriter(new File(pd, p.name+".txt")))) {
             out.println(p.type+","+p.data.length+","+p.data[0].length);
-            for (int[] row : p.data) { for (int i=0; i<row.length; i++) out.print(row[i]+(i==row.length-1?"":",")); out.println(); }
-        } catch(Exception e){}
+            for (int[] row : p.data) { for (int i = 0; i < row.length; i++) out.print(row[i]+(i==row.length-1?"":","));  out.println(); }
+        } catch (Exception ignored) {}
     }
-    private void deleteSelectedPrefab() { Prefab s = prefabUI.getSelectedValue(); if (s!=null) { prefabs.remove(s); new File(assetRoot, "prefabs/"+s.name+".txt").delete(); filterPrefabsByLayer(); } }
+    private void deleteSelectedPrefab() { Prefab s = prefabUI.getSelectedValue(); if (s!=null) { prefabs.remove(s); new File(assetRoot,"prefabs/"+s.name+".txt").delete(); filterPrefabsByLayer(); } }
     private void filterPrefabsByLayer() {
-        if (activeLayerIndex == -1) return;
-        LayerType t = layers.get(activeLayerIndex).type; filteredPrefabModel.clear();
+        if (activeLayerIndex < 0 || activeLayerIndex >= layers.size()) return;
+        LayerType t = layers.get(activeLayerIndex).type;
+        filteredPrefabModel.clear();
         for (Prefab p : prefabs) if (p.type == t) filteredPrefabModel.addElement(p);
+        currentPrefabTypeLabel.setText("Prefabs [" + t + "]");
     }
+
     private void setupKeyBindings() {
-        InputMap im = getRootPane().getInputMap(JComponent.WHEN_IN_FOCUSED_WINDOW); ActionMap am = getRootPane().getActionMap();
+        InputMap im = getRootPane().getInputMap(JComponent.WHEN_IN_FOCUSED_WINDOW);
+        ActionMap am = getRootPane().getActionMap();
         im.put(KeyStroke.getKeyStroke(KeyEvent.VK_Z, InputEvent.CTRL_DOWN_MASK), "undo"); am.put("undo", new AbstractAction(){public void actionPerformed(ActionEvent e){undo();}});
         im.put(KeyStroke.getKeyStroke(KeyEvent.VK_Y, InputEvent.CTRL_DOWN_MASK), "redo"); am.put("redo", new AbstractAction(){public void actionPerformed(ActionEvent e){redo();}});
+        im.put(KeyStroke.getKeyStroke(KeyEvent.VK_S, InputEvent.CTRL_DOWN_MASK), "save"); am.put("save", new AbstractAction(){public void actionPerformed(ActionEvent e){saveMap();}});
+        im.put(KeyStroke.getKeyStroke(KeyEvent.VK_S, InputEvent.CTRL_DOWN_MASK | InputEvent.SHIFT_DOWN_MASK), "saveAs"); am.put("saveAs", new AbstractAction(){public void actionPerformed(ActionEvent e){saveMapAs();}});
         im.put(KeyStroke.getKeyStroke(KeyEvent.VK_C, InputEvent.CTRL_DOWN_MASK), "copy"); am.put("copy", new AbstractAction(){public void actionPerformed(ActionEvent e){copySelection();}});
         im.put(KeyStroke.getKeyStroke(KeyEvent.VK_V, InputEvent.CTRL_DOWN_MASK), "paste"); am.put("paste", new AbstractAction(){public void actionPerformed(ActionEvent e){startPasting();}});
-        im.put(KeyStroke.getKeyStroke(KeyEvent.VK_B, 0), "pencil"); am.put("pencil", new AbstractAction(){public void actionPerformed(ActionEvent e){currentTool=Tool.PENCIL;}});
-        im.put(KeyStroke.getKeyStroke(KeyEvent.VK_E, 0), "eraser"); am.put("eraser", new AbstractAction(){public void actionPerformed(ActionEvent e){currentTool=Tool.ERASER;}});
-        im.put(KeyStroke.getKeyStroke(KeyEvent.VK_G, 0), "bucket"); am.put("bucket", new AbstractAction(){public void actionPerformed(ActionEvent e){currentTool=Tool.BUCKET;}});
-        im.put(KeyStroke.getKeyStroke(KeyEvent.VK_S, 0), "select"); am.put("select", new AbstractAction(){public void actionPerformed(ActionEvent e){currentTool=Tool.SELECT; selectionRect=null;}});
-        im.put(KeyStroke.getKeyStroke(KeyEvent.VK_I, 0), "eyedrop"); am.put("eyedrop", new AbstractAction(){public void actionPerformed(ActionEvent e){currentTool=Tool.EYEDROP;}});
+        im.put(KeyStroke.getKeyStroke(KeyEvent.VK_B, 0), "pencil"); am.put("pencil", new AbstractAction(){public void actionPerformed(ActionEvent e){currentTool=Tool.PENCIL; updateStatus();}});
+        im.put(KeyStroke.getKeyStroke(KeyEvent.VK_E, 0), "eraser"); am.put("eraser", new AbstractAction(){public void actionPerformed(ActionEvent e){currentTool=Tool.ERASER; updateStatus();}});
+        im.put(KeyStroke.getKeyStroke(KeyEvent.VK_G, 0), "bucket"); am.put("bucket", new AbstractAction(){public void actionPerformed(ActionEvent e){currentTool=Tool.BUCKET; updateStatus();}});
+        // Note: "S" without modifier is the select shortcut, but Ctrl+S is now save — so we use the key without ctrl
+        im.put(KeyStroke.getKeyStroke(KeyEvent.VK_R, 0), "select"); am.put("select", new AbstractAction(){public void actionPerformed(ActionEvent e){currentTool=Tool.SELECT; selectionRect=null; updateStatus();}});
+        im.put(KeyStroke.getKeyStroke(KeyEvent.VK_I, 0), "eyedrop"); am.put("eyedrop", new AbstractAction(){public void actionPerformed(ActionEvent e){currentTool=Tool.EYEDROP; updateStatus();}});
+        im.put(KeyStroke.getKeyStroke(KeyEvent.VK_EQUALS, InputEvent.CTRL_DOWN_MASK), "zoomin"); am.put("zoomin", new AbstractAction(){public void actionPerformed(ActionEvent e){adjustZoom(ZOOM_SENSITIVITY);}});
+        im.put(KeyStroke.getKeyStroke(KeyEvent.VK_MINUS, InputEvent.CTRL_DOWN_MASK), "zoomout"); am.put("zoomout", new AbstractAction(){public void actionPerformed(ActionEvent e){adjustZoom(1.0/ZOOM_SENSITIVITY);}});
     }
-    private void copySelection() { if (selectionRect!=null) { clipboard = new int[selectionRect.height][selectionRect.width]; for (int r=0; r<selectionRect.height; r++) for (int c=0; c<selectionRect.width; c++) clipboard[r][c] = layers.get(activeLayerIndex).data[selectionRect.y+r][selectionRect.x+c]; } }
+
+    private void copySelection() { if (selectionRect!=null) { clipboard=new int[selectionRect.height][selectionRect.width]; for (int r=0;r<selectionRect.height;r++) for(int c=0;c<selectionRect.width;c++) clipboard[r][c]=layers.get(activeLayerIndex).data[selectionRect.y+r][selectionRect.x+c]; } }
     private void startPasting() { if (clipboard!=null) { isPasting=true; currentTool=Tool.SELECT; selectionRect=null; } }
     private void addNewLayer() {
         JTextField n = new JTextField(); JComboBox<LayerType> t = new JComboBox<>(LayerType.values());
-        if (JOptionPane.showConfirmDialog(null, new Object[]{"Name:",n,"Type:",t}, "Add", 2)==0) { Layer nl = new Layer(n.getText(),(LayerType)t.getSelectedItem(),rows,cols); loadTilesForLayer(nl); layers.add(nl); layerListModel.addElement(nl); }
+        if (JOptionPane.showConfirmDialog(null, new Object[]{"Name:", n, "Type:", t}, "Add Layer", JOptionPane.OK_CANCEL_OPTION) == 0) {
+            Layer nl = new Layer(n.getText(), (LayerType)t.getSelectedItem(), rows, cols);
+            loadTilesForLayer(nl); layers.add(nl); layerListModel.addElement(nl);
+        }
     }
     private void deleteLayer() { if (layers.size()>1) { layers.remove(activeLayerIndex); layerListModel.remove(activeLayerIndex); activeLayerIndex=0; layerListUI.setSelectedIndex(0); mapCanvas.repaint(); } }
-    private void renameLayer() { String n = JOptionPane.showInputDialog("New Name:"); if (n!=null) { layers.get(activeLayerIndex).name=n; layerListUI.repaint(); } }
-    private void moveLayer(int d) { int i = activeLayerIndex; if (i+d>=0 && i+d<layers.size()) { Collections.swap(layers,i,i+d); Layer l = layerListModel.get(i); layerListModel.set(i,layerListModel.get(i+d)); layerListModel.set(i+d,l); layerListUI.setSelectedIndex(i+d); } }
+    private void renameLayer() { String n=JOptionPane.showInputDialog("New Name:"); if(n!=null) { layers.get(activeLayerIndex).name=n; layerListUI.repaint(); } }
+    private void moveLayer(int d) { int i=activeLayerIndex; if(i+d>=0&&i+d<layers.size()) { Collections.swap(layers,i,i+d); Layer l=layerListModel.get(i); layerListModel.set(i,layerListModel.get(i+d)); layerListModel.set(i+d,l); layerListUI.setSelectedIndex(i+d); } }
 
-    private void saveMapToFolder() {
-        JFileChooser fc = new JFileChooser(); fc.setFileSelectionMode(1);
-        if (fc.showSaveDialog(null)==0) {
-            File f = fc.getSelectedFile();
-            try {
-                PrintWriter m = new PrintWriter(new FileWriter(new File(f, "project_config.txt")));
-                m.println(layers.size()+","+rows+","+cols+","+spawnPoint.x+","+spawnPoint.y);
-                for (Layer l : layers) {
-                    m.println(l.name+":"+l.type);
-                    PrintWriter o = new PrintWriter(new FileWriter(new File(f, l.name+".txt")));
-                    for (int r=0; r<rows; r++) { for (int c=0; c<cols; c++) o.print(l.data[r][c]+(c==cols-1?"":",")); o.println(); }
-                    o.println("[METADATA]");
-                    for (TileData td : l.interactiveMetadata.values()) {
-                        int currentTileId = l.data[td.y][td.x];
-                        int folderId = getFolderId(currentTileId);
-
-                        String mainExtra = "";
-                        if ("Teleporter".equals(td.role)) {
-                            mainExtra = td.specificLink + "~" + td.linkName + "~" + td.direction;
-                        } else if ("Backpack".equals(td.role)) {
-                            mainExtra = String.join(";", td.items);
-                        } else if ("Exit".equals(td.role)) {
-                            mainExtra = "";
-                        }
-
-                        String dialogues = String.join(";", td.dialogues);
-                        o.println(td.name+"|"+td.role+"|"+folderId+"|"+td.x+"|"+td.y+"|"+mainExtra+"|"+dialogues);
-                    }
-                    o.close();
-                }
-                m.close();
-            } catch(Exception e){}
-        }
+    private JPanel createShortcutTab() {
+        JPanel p = new JPanel(new BorderLayout());
+        Object[][] data = {
+                {"Pencil", "B"}, {"Eraser", "E"}, {"Bucket", "G"},
+                {"Select (Rect)", "R"}, {"Eyedrop", "I"},
+                {"Save", "Ctrl+S"}, {"Save As", "Ctrl+Shift+S"},
+                {"Undo", "Ctrl+Z"}, {"Redo", "Ctrl+Y"},
+                {"Copy", "Ctrl+C"}, {"Paste", "Ctrl+V"},
+                {"Zoom In", "Ctrl+="}, {"Zoom Out", "Ctrl+-"},
+                {"Pan Canvas", "Middle-mouse drag"},
+                {"Pan Canvas (alt)", "Space + drag"},
+                {"H-Scroll", "Shift+Wheel"},
+                {"Zoom Wheel", "Ctrl+Wheel"}
+        };
+        p.add(new JScrollPane(new JTable(data, new String[]{"Action", "Key"})));
+        return p;
     }
-    private boolean loadMapFromFolder() {
-        JFileChooser fc = new JFileChooser(); fc.setFileSelectionMode(1);
-        if (fc.showOpenDialog(null)==0) {
-            File f = fc.getSelectedFile();
-            try (BufferedReader br = new BufferedReader(new FileReader(new File(f, "project_config.txt")))) {
-                String[] h = br.readLine().split(",");
-                int L = Integer.parseInt(h[0]); rows = Integer.parseInt(h[1]); cols = Integer.parseInt(h[2]);
-                if (h.length >= 5) spawnPoint.setLocation(Integer.parseInt(h[3]), Integer.parseInt(h[4]));
-                layers.clear();
-                for (int i=0; i<L; i++) {
-                    String[] info = br.readLine().split(":"); Layer nl = new Layer(info[0], LayerType.valueOf(info[1]), rows, cols);
-                    File df = new File(f, nl.name+".txt");
-                    if (df.exists()) {
-                        BufferedReader dr = new BufferedReader(new FileReader(df));
-                        for (int r=0; r<rows; r++) { String[] v = dr.readLine().split(","); for (int c=0; c<cols; c++) nl.data[r][c]=Integer.parseInt(v[c]); }
-                        String line; while((line=dr.readLine())!=null) {
-                            if (line.equals("[METADATA]")) continue; String[] p = line.split("\\|");
-                            if (p.length >= 6) {
-                                TileData td = new TileData(p[0],p[1],Integer.parseInt(p[3]),Integer.parseInt(p[4]),"");
-                                if ("Teleporter".equals(td.role)) {
-                                    String[] links = p[5].split("~");
-                                    if (links.length >= 2) {
-                                        td.specificLink = links[0];
-                                        td.linkName = links[1];
-                                    }
-                                    if (links.length >= 3) {
-                                        td.direction = links[2];
-                                    }
-                                } else if ("Backpack".equals(td.role)) {
-                                    if (!p[5].isEmpty()) td.items.addAll(Arrays.asList(p[5].split(";")));
-                                }
-                                if (p.length >= 7) td.dialogues.addAll(Arrays.asList(p[6].split(";")));
-                                nl.interactiveMetadata.put(p[3]+","+p[4], td);
-                            }
-                        }
-                        dr.close();
-                    }
-                    layers.add(nl);
-                }
-                return true;
-            } catch(Exception e){}
-        }
-        return false;
-    }
-    private JPanel createShortcutTab() { JPanel p = new JPanel(new BorderLayout()); p.add(new JScrollPane(new JTable(new Object[][]{{"Pencil","B"},{"Eraser","E"},{"Bucket","G"},{"Select","S"},{"Eyedrop","I"},{"Undo","Ctrl+Z"},{"Redo","Ctrl+Y"},{"H-Scroll","Shift+Wheel"}}, new String[]{"Action","Key"}))); return p; }
+
     private class PrefabRenderer extends DefaultListCellRenderer {
         @Override public Component getListCellRendererComponent(JList<?> l, Object v, int i, boolean s, boolean f) {
-            JLabel lbl = (JLabel)super.getListCellRendererComponent(l,v,i,s,f); Prefab p = (Prefab)v;
-            BufferedImage img = new BufferedImage(60,60,2); Graphics2D g = img.createGraphics();
-            int ts = 60/Math.max(p.data.length,p.data[0].length);
-            for (int r=0; r<p.data.length; r++) for (int c=0; c<p.data[0].length; c++) if (p.data[r][c]>0 && activeLayerIndex!=-1 && p.data[r][c]-1<layers.get(activeLayerIndex).tiles.size()) g.drawImage(layers.get(activeLayerIndex).tiles.get(p.data[r][c]-1).getImage(), c*ts, r*ts, ts, ts, null);
+            JLabel lbl = (JLabel) super.getListCellRendererComponent(l, v, i, s, f);
+            Prefab p = (Prefab) v;
+            BufferedImage img = new BufferedImage(60, 60, BufferedImage.TYPE_INT_ARGB);
+            Graphics2D g = img.createGraphics();
+            int ts = 60 / Math.max(p.data.length, p.data[0].length);
+            for (int r = 0; r < p.data.length; r++)
+                for (int c = 0; c < p.data[0].length; c++)
+                    if (p.data[r][c] > 0 && activeLayerIndex != -1 && p.data[r][c]-1 < layers.get(activeLayerIndex).tiles.size())
+                        g.drawImage(layers.get(activeLayerIndex).tiles.get(p.data[r][c]-1).getImage(), c*ts, r*ts, ts, ts, null);
             g.dispose(); lbl.setIcon(new ImageIcon(img)); lbl.setText(p.name); return lbl;
         }
     }
+
     public static void main(String[] args) { SwingUtilities.invokeLater(TileMapEditor::new); }
 }
