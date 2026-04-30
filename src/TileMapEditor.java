@@ -361,7 +361,7 @@ public class TileMapEditor extends JFrame {
 
         JPanel toolPicker = new JPanel(new GridLayout(3, 2, 2, 2));
         JButton pencilBtn = new JButton("✏ Pencil (B)"), eraserBtn = new JButton("⌫ Eraser (E)"),
-                bucketBtn = new JButton("🪣 Bucket (G)"), selectBtn = new JButton("⬚ Select (S)"),
+                bucketBtn = new JButton("🪣 Bucket (G)"), selectBtn = new JButton("⬚ Select (R)"),
                 eyedropBtn = new JButton("💧 Eyedrop (I)"), spawnBtn = new JButton("★ Set Spawn");
         pencilBtn.addActionListener(e -> { currentTool = Tool.PENCIL; isPasting = false; updateStatus(); });
         eraserBtn.addActionListener(e -> { currentTool = Tool.ERASER; isPasting = false; updateStatus(); });
