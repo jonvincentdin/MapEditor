@@ -116,6 +116,7 @@ public class TileMapEditor extends JFrame {
         ArrayList<String> brainrots = new ArrayList<>();
         ArrayList<String> inventory = new ArrayList<>();
         int rotcoins = 0;
+        String gymType = "";
 
         TileData(String name, String role, int x, int y, String dialoguesRaw) {
             this.name = name; this.role = role; this.x = x; this.y = y;
@@ -131,6 +132,7 @@ public class TileMapEditor extends JFrame {
             c.brainrots = new ArrayList<>(this.brainrots);
             c.inventory = new ArrayList<>(this.inventory);
             c.rotcoins = this.rotcoins;
+            c.gymType = this.gymType;
             return c;
         }
 
@@ -147,7 +149,10 @@ public class TileMapEditor extends JFrame {
                 sb.append(String.join(";", items));
                 sb.append('|');
             } else if (isCombatRole(role)) {
-                // fields 5, 6, 7 = brainrots | inventory | rotcoins
+                // GymLeader inserts a `type` field before brainrots
+                if ("GymLeader".equals(role)) {
+                    sb.append(gymType).append('|');
+                }
                 sb.append(String.join(";", brainrots)).append('|');
                 sb.append(String.join(";", inventory)).append('|');
                 sb.append(rotcoins).append('|');
@@ -194,16 +199,22 @@ public class TileMapEditor extends JFrame {
                     td.dialogues.addAll(Arrays.asList(p[6].split(";")));
 
             } else if (isCombatRole(role)) {
-                // p[5] = brainrots   p[6] = inventory   p[7] = rotcoins   p[8] = dialogues
-                if (!p[5].isEmpty())
-                    td.brainrots.addAll(Arrays.asList(p[5].split(";")));
-                if (p.length >= 7 && !p[6].isEmpty())
-                    td.inventory.addAll(Arrays.asList(p[6].split(";")));
-                if (p.length >= 8 && !p[7].isEmpty()) {
-                    try { td.rotcoins = Integer.parseInt(p[7].trim()); } catch (NumberFormatException ignored) {}
+                // GymLeader: p[5]=type, then brainrots|inventory|rotcoins|dialogues
+                // others:    p[5]=brainrots, p[6]=inventory, p[7]=rotcoins, p[8]=dialogues
+                int base = 5;
+                if ("GymLeader".equals(role)) {
+                    td.gymType = p[5];
+                    base = 6;
                 }
-                if (p.length >= 9 && !p[8].isEmpty())
-                    td.dialogues.addAll(Arrays.asList(p[8].split(";")));
+                if (p.length > base && !p[base].isEmpty())
+                    td.brainrots.addAll(Arrays.asList(p[base].split(";")));
+                if (p.length > base + 1 && !p[base + 1].isEmpty())
+                    td.inventory.addAll(Arrays.asList(p[base + 1].split(";")));
+                if (p.length > base + 2 && !p[base + 2].isEmpty()) {
+                    try { td.rotcoins = Integer.parseInt(p[base + 2].trim()); } catch (NumberFormatException ignored) {}
+                }
+                if (p.length > base + 3 && !p[base + 3].isEmpty())
+                    td.dialogues.addAll(Arrays.asList(p[base + 3].split(";")));
 
             } else {
                 // generic: p[5] = empty extra, p[6] = dialogues
@@ -765,6 +776,7 @@ public class TileMapEditor extends JFrame {
         DefaultListModel<String> brainrotModel = new DefaultListModel<>();
         DefaultListModel<String> inventoryModel = new DefaultListModel<>();
         JTextField coinField = new JTextField(existing != null ? String.valueOf(existing.rotcoins) : "0", 5);
+        JTextField gymTypeField = new JTextField(existing != null ? existing.gymType : "", 8);
 
         if (existing != null && TileData.isCombatRole(existing.role)) {
             for (String br : existing.brainrots) brainrotModel.addElement(br);
@@ -802,6 +814,15 @@ public class TileMapEditor extends JFrame {
         JPanel cbRow2 = new JPanel();
         cbRow2.add(addBr); cbRow2.add(remBr); cbRow2.add(addInv); cbRow2.add(remInv);
         cbRow2.add(new JLabel("Rotcoins:")); cbRow2.add(coinField);
+        JLabel gymTypeLabel = new JLabel("Gym Type:");
+        cbRow2.add(gymTypeLabel); cbRow2.add(gymTypeField);
+        Runnable updateGymTypeVisibility = () -> {
+            boolean isGym = "GymLeader".equals(rCombo.getSelectedItem());
+            gymTypeLabel.setVisible(isGym);
+            gymTypeField.setVisible(isGym);
+        };
+        updateGymTypeVisibility.run();
+        rCombo.addActionListener(e -> updateGymTypeVisibility.run());
 
         combatPanel.add(new JLabel("Brainrots (Left) | Inventory (Right)"), BorderLayout.NORTH);
         combatPanel.add(cbRow1, BorderLayout.CENTER);
@@ -850,6 +871,7 @@ public class TileMapEditor extends JFrame {
                 for (int i=0; i<brainrotModel.size(); i++) td.brainrots.add(brainrotModel.get(i));
                 for (int i=0; i<inventoryModel.size(); i++) td.inventory.add(inventoryModel.get(i));
                 try { td.rotcoins = Integer.parseInt(coinField.getText()); } catch(Exception ignored) {}
+                if ("GymLeader".equals(td.role)) td.gymType = gymTypeField.getText().trim();
             }
             currentLayer.interactiveMetadata.put(x+","+y, td);
             updateFileTabs(); dialog.dispose();
